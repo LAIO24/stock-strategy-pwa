@@ -1,0 +1,8 @@
+# 個人本機庫存備份（不會上傳至 GitHub）
+my-portfolio-local.json
+*-local.json
+
+# 系統與套件暫存檔
+.DS_Store
+Thumbs.db
+node_modules/

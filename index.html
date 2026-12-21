@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#1e293b">
+  <meta name="description" content="台股分批加減碼網格與庫存均價追蹤工具，支援次方、等差、自訂間距模式，完全離線運作。">
+  <title>持股策略追蹤器</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <button type="button" id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="開啟標的清單" title="標的清單">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <div class="brand">
+        <img src="icon.svg" alt="" class="brand-icon" width="28" height="28">
+        <div>
+          <h1 class="brand-title">持股策略追蹤器</h1>
+          <span class="brand-sub">紅漲綠跌 · 離線自動儲存</span>
+        </div>
+      </div>
+    </div>
+    <nav class="header-actions" aria-label="工具列">
+      <button type="button" id="btn-quick-calc" class="btn btn-ghost">
+        <span>⚡</span>
+        <span>快速試算</span>
+      </button>
+      <button type="button" id="btn-import-export" class="btn btn-ghost">
+        <span>⇅</span>
+        <span class="hide-sm">匯入/匯出</span>
+      </button>
+      <button type="button" id="btn-theme-toggle" class="icon-btn" aria-label="切換深色或淺色模式" title="切換主題">
+        <span id="theme-icon">🌙</span>
+      </button>
+    </nav>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+  <div class="app-shell">
+    <!-- 左側標的清單 -->
+    <aside id="sidebar" class="sidebar" aria-label="持股標的清單">
+      <div class="portfolio-summary">
+        <div class="summary-stat">
+          <span class="summary-label">追蹤標的</span>
+          <strong id="portfolio-count" class="summary-value tabular">0</strong>
+        </div>
+        <div class="summary-stat">
+          <span class="summary-label">總投入成本</span>
+          <strong id="portfolio-total-cost" class="summary-value tabular">NT$0</strong>
+        </div>
+      </div>
+
+      <div class="sidebar-controls">
+        <input type="search" id="stock-search" class="input" placeholder="搜尋股票名稱或代號…" aria-label="搜尋股票">
+        <button type="button" id="btn-add-stock" class="btn btn-primary btn-block">+ 新增標的</button>
+      </div>
+
+      <ul id="stock-list" class="stock-list" role="listbox" aria-label="已儲存標的"></ul>
+    </aside>
+
+    <!-- 右側主工作區 -->
+    <main class="workspace">
+      <!-- 標的詳情檢視 -->
+      <section id="view-detail" class="view">
+        <div id="empty-state" class="card empty-state" hidden>
+          <h2>尚無追蹤標的</h2>
+          <p>點擊左側「+ 新增標的」開始追蹤庫存與加減碼價位，或使用右上角「快速試算」。</p>
+          <button type="button" id="btn-empty-add" class="btn btn-primary">+ 新增第一個標的</button>
+        </div>
+
+        <div id="stock-detail-content">
+          <!-- 標的標題列 -->
+          <div class="card stock-header-card">
+            <div class="stock-title-row">
+              <div class="stock-name-group">
+                <input type="text" id="detail-name" class="title-input" aria-label="標的名稱" placeholder="例如：標的名稱 / 代號">
+                <span class="badge badge-muted" id="detail-grid-count">0 組網格</span>
+              </div>
+              <div class="stock-header-actions">
+                <button type="button" id="btn-duplicate-stock" class="btn btn-ghost btn-sm" title="複製此標的">複製</button>
+                <button type="button" id="btn-delete-stock" class="btn btn-danger-ghost btn-sm" title="刪除此標的">刪除</button>
+              </div>
+            </div>
+
+            <div class="stock-meta-bar">
+              <label class="inline-field">
+                <span>計價單位</span>
+                <select id="detail-unit" class="select select-sm">
+                  <option value="1000">張 (1,000股)</option>
+                  <option value="1">股 (零股)</option>
+                </select>
+              </label>
+
+              <label class="inline-field">
+                <span>目前市價</span>
+                <input type="number" id="detail-current-price" class="input input-sm tabular price-input-sm" step="any" min="0" placeholder="選填">
+              </label>
+
+              <label class="inline-field">
+                <span>小數位數</span>
+                <select id="detail-decimals" class="select select-sm">
+                  <option value="2">2 位小數</option>
+                  <option value="3">3 位小數</option>
+                  <option value="4">4 位小數</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <!-- KPI 統計列 -->
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">總庫存</span>
+              <strong id="kpi-total-qty" class="kpi-value tabular">0</strong>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">加權平均成本</span>
+              <strong id="kpi-avg-cost" class="kpi-value tabular">—</strong>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">總投入成本</span>
+              <strong id="kpi-total-cost" class="kpi-value tabular">NT$0</strong>
+            </div>
+            <div class="kpi-card" id="kpi-pnl-card">
+              <span class="kpi-label">未實現損益</span>
+              <strong id="kpi-pnl" class="kpi-value tabular">—</strong>
+              <span id="kpi-pnl-pct" class="kpi-sub tabular">填入目前市價即可計算</span>
+            </div>
+          </div>
+
+          <!-- 庫存區 -->
+          <section class="card panel" aria-labelledby="holdings-heading">
+            <div class="panel-header">
+              <div>
+                <h2 id="holdings-heading" class="panel-title">庫存明細</h2>
+                <p class="panel-desc">記錄各批次買進數量與成交價，自動計算加權均價</p>
+              </div>
+              <div class="panel-header-actions">
+                <button type="button" id="btn-use-avg-update" class="btn btn-outline btn-sm">套用均價至目前基準</button>
+                <button type="button" id="btn-use-avg-new" class="btn btn-outline btn-sm">以均價新增網格</button>
+              </div>
+            </div>
+
+            <form id="holding-add-form" class="holding-form">
+              <label class="field">
+                <span class="field-label" id="holding-qty-label">數量 (張)</span>
+                <input type="number" id="holding-qty" class="input tabular" step="any" min="0.0001" placeholder="例如：1" required>
+              </label>
+              <label class="field">
+                <span class="field-label">成交價</span>
+                <input type="number" id="holding-price" class="input tabular" step="any" min="0" placeholder="例如：33.3" required>
+              </label>
+              <label class="field field-grow">
+                <span class="field-label">備註（選填）</span>
+                <input type="text" id="holding-note" class="input" placeholder="例如：首批建倉、第 2 階加碼">
+              </label>
+              <button type="submit" class="btn btn-primary btn-form-submit">+ 新增庫存</button>
+            </form>
+
+            <div class="table-wrap">
+              <table class="data-table holdings-table">
+                <thead>
+                  <tr>
+                    <th>數量</th>
+                    <th>成交價</th>
+                    <th>小計金額</th>
+                    <th>備註</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="holdings-tbody"></tbody>
+                <tfoot id="holdings-tfoot"></tfoot>
+              </table>
+            </div>
+          </section>
+
+          <!-- 策略網格區 -->
+          <section class="card panel" aria-labelledby="grids-heading">
+            <div class="panel-header">
+              <div>
+                <h2 id="grids-heading" class="panel-title">加減碼策略網格</h2>
+                <p class="panel-desc">輸入基準價與兩側模式，自動算出分批買進（綠）與賣出（紅）目標價</p>
+              </div>
+              <div class="panel-header-actions">
+                <div id="grid-view-toggle" class="segmented" hidden>
+                  <button type="button" data-grid-view="single" class="seg-btn active">單一展開</button>
+                  <button type="button" data-grid-view="compare" class="seg-btn">並排對照</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-tabs-bar">
+              <div id="grid-tabs" class="grid-tabs" role="tablist" aria-label="網格基準價分頁"></div>
+              <button type="button" id="btn-add-grid" class="btn btn-outline btn-sm">+ 新增基準價</button>
+            </div>
+
+            <!-- 單一網格檢視 -->
+            <div id="grid-single-view">
+              <div class="grid-params-panel">
+                <div class="param-base-row">
+                  <label class="field base-price-field">
+                    <span class="field-label">基準價（丟入中心數字）</span>
+                    <input type="number" id="grid-base-price" class="input input-lg tabular" step="any" min="0" placeholder="例如：33.3">
+                  </label>
+                  <label class="field field-grow">
+                    <span class="field-label">網格標籤（選填）</span>
+                    <input type="text" id="grid-label" class="input" placeholder="例如：低檔波段、高點回測">
+                  </label>
+                  <label class="field param-sm-field">
+                    <span class="field-label">階數</span>
+                    <input type="number" id="grid-levels" class="input tabular" min="1" max="30" step="1">
+                  </label>
+                  <label class="field param-md-field">
+                    <span class="field-label">建議數量規則</span>
+                    <select id="grid-qty-rule" class="select">
+                      <option value="pyramid">金字塔 (1,1,2,2,3…)</option>
+                      <option value="fixed">等量 (每階 1)</option>
+                      <option value="linear">遞增 (1,2,3,4…)</option>
+                      <option value="double">倍增 (1,2,4,8…)</option>
+                      <option value="none">不顯示</option>
+                    </select>
+                  </label>
+                  <div class="param-delete-wrap">
+                    <button type="button" id="btn-delete-grid" class="btn btn-danger-ghost btn-sm" title="刪除此組網格">刪除此網格</button>
+                  </div>
+                </div>
+
+                <div class="param-sides-grid">
+                  <!-- 下跌側 (買進/綠) -->
+                  <div class="side-config side-down">
+                    <div class="side-config-head">
+                      <span class="side-dot dot-down"></span>
+                      <strong>下跌側（買進 / 加碼）</strong>
+                    </div>
+                    <div class="side-fields">
+                      <label class="field">
+                        <span class="field-label">係數</span>
+                        <input type="number" id="down-factor" class="input tabular" step="any" placeholder="0.9">
+                      </label>
+                      <label class="field field-grow">
+                        <span class="field-label">計算模式</span>
+                        <select id="down-mode" class="select">
+                          <option value="power">次方 (rⁿ：0.9, 0.81, 0.729…)</option>
+                          <option value="linear">等差 (1-n·(1-r)：0.9, 0.8, 0.7…)</option>
+                          <option value="custom">自訂間距 (首階r，每階遞減)</option>
+                        </select>
+                      </label>
+                      <label class="field" id="down-step-wrap" hidden>
+                        <span class="field-label">每階遞減</span>
+                        <input type="number" id="down-step" class="input tabular" step="any" placeholder="0.09">
+                      </label>
+                    </div>
+                    <div class="formula-preview tabular" id="down-preview">×0.9 → ×0.81 → ×0.729</div>
+                  </div>
+
+                  <!-- 上漲側 (賣出/紅) -->
+                  <div class="side-config side-up">
+                    <div class="side-config-head">
+                      <span class="side-dot dot-up"></span>
+                      <strong>上漲側（賣出 / 停利）</strong>
+                    </div>
+                    <div class="side-fields">
+                      <label class="field">
+                        <span class="field-label">係數</span>
+                        <input type="number" id="up-factor" class="input tabular" step="any" placeholder="1.1">
+                      </label>
+                      <label class="field field-grow">
+                        <span class="field-label">計算模式</span>
+                        <select id="up-mode" class="select">
+                          <option value="power">次方 (rⁿ：1.1, 1.21, 1.331…)</option>
+                          <option value="linear">等差 (1+n·(r-1)：1.1, 1.2, 1.3…)</option>
+                          <option value="custom">自訂間距 (首階r，每階遞增)</option>
+                        </select>
+                      </label>
+                      <label class="field" id="up-step-wrap" hidden>
+                        <span class="field-label">每階遞增</span>
+                        <input type="number" id="up-step" class="input tabular" step="any" placeholder="0.1">
+                      </label>
+                    </div>
+                    <div class="formula-preview tabular" id="up-preview">×1.1 → ×1.2 → ×1.3</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table class="data-table strategy-table">
+                  <thead>
+                    <tr>
+                      <th class="col-level">階</th>
+                      <th class="th-down">買進價（下跌）</th>
+                      <th class="th-down">倍數 / 幅度</th>
+                      <th class="th-up">賣出價（上漲）</th>
+                      <th class="th-up">倍數 / 幅度</th>
+                      <th class="col-qty" id="strategy-qty-th">建議數量</th>
+                    </tr>
+                  </thead>
+                  <tbody id="strategy-tbody"></tbody>
+                </table>
+              </div>
+              <p class="table-footnote">提示：勾選價位可標記已成交；點擊買進列旁的「+入庫」可一鍵寫入上方庫存明細。</p>
+            </div>
+
+            <!-- 多組並排對照檢視 -->
+            <div id="grid-compare-view" class="compare-scroll" hidden>
+              <div id="compare-cards" class="compare-cards"></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- 快速試算檢視 -->
+      <section id="view-calc" class="view" hidden>
+        <div class="card panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">⚡ 快速策略試算</h2>
+              <p class="panel-desc">不用先建立標的，隨手輸入任何基準數字與模式即可預覽，滿意再一鍵存成新標的</p>
+            </div>
+            <div class="panel-header-actions">
+              <button type="button" id="btn-calc-back" class="btn btn-ghost btn-sm">← 返回標的</button>
+              <button type="button" id="btn-calc-save" class="btn btn-primary btn-sm">存成新標的</button>
+            </div>
+          </div>
+
+          <div class="grid-params-panel">
+            <div class="param-base-row">
+              <label class="field base-price-field">
+                <span class="field-label">試算基準數字</span>
+                <input type="number" id="qc-base-price" class="input input-lg tabular" step="any" value="100">
+              </label>
+              <label class="field param-sm-field">
+                <span class="field-label">階數</span>
+                <input type="number" id="qc-levels" class="input tabular" min="1" max="30" step="1" value="9">
+              </label>
+              <label class="field param-md-field">
+                <span class="field-label">建議數量規則</span>
+                <select id="qc-qty-rule" class="select">
+                  <option value="pyramid">金字塔 (1,1,2,2,3…)</option>
+                  <option value="fixed">等量 (每階 1)</option>
+                  <option value="linear">遞增 (1,2,3,4…)</option>
+                  <option value="double">倍增 (1,2,4,8…)</option>
+                  <option value="none">不顯示</option>
+                </select>
+              </label>
+              <label class="field param-sm-field">
+                <span class="field-label">小數位</span>
+                <select id="qc-decimals" class="select">
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="preset-chips">
+              <span class="preset-label">常用快捷：</span>
+              <button type="button" class="chip" data-preset="power-10">對稱次方 0.9 / 1.1</button>
+              <button type="button" class="chip" data-preset="linear-10">對稱等差 0.9 / 1.1</button>
+              <button type="button" class="chip" data-preset="mixed-csv">等差跌 0.9 / 次方漲 1.1</button>
+              <button type="button" class="chip" data-preset="etf-08">ETF 等差 0.92 / 1.08</button>
+              <button type="button" class="chip" data-preset="drop-20">等差急跌 0.8 / 1.2</button>
+              <button type="button" class="chip" data-preset="custom-09">自訂 0.9, 0.81, 0.72…</button>
+            </div>
+
+            <div class="param-sides-grid">
+              <div class="side-config side-down">
+                <div class="side-config-head">
+                  <span class="side-dot dot-down"></span>
+                  <strong>下跌側（買進 / 加碼）</strong>
+                </div>
+                <div class="side-fields">
+                  <label class="field">
+                    <span class="field-label">係數</span>
+                    <input type="number" id="qc-down-factor" class="input tabular" step="any" value="0.9">
+                  </label>
+                  <label class="field field-grow">
+                    <span class="field-label">計算模式</span>
+                    <select id="qc-down-mode" class="select">
+                      <option value="power">次方 (rⁿ)</option>
+                      <option value="linear">等差 (1-n·(1-r))</option>
+                      <option value="custom">自訂間距</option>
+                    </select>
+                  </label>
+                  <label class="field" id="qc-down-step-wrap" hidden>
+                    <span class="field-label">每階遞減</span>
+                    <input type="number" id="qc-down-step" class="input tabular" step="any" value="0.09">
+                  </label>
+                </div>
+                <div class="formula-preview tabular" id="qc-down-preview"></div>
+              </div>
+
+              <div class="side-config side-up">
+                <div class="side-config-head">
+                  <span class="side-dot dot-up"></span>
+                  <strong>上漲側（賣出 / 停利）</strong>
+                </div>
+                <div class="side-fields">
+                  <label class="field">
+                    <span class="field-label">係數</span>
+                    <input type="number" id="qc-up-factor" class="input tabular" step="any" value="1.1">
+                  </label>
+                  <label class="field field-grow">
+                    <span class="field-label">計算模式</span>
+                    <select id="qc-up-mode" class="select">
+                      <option value="power">次方 (rⁿ)</option>
+                      <option value="linear">等差 (1+n·(r-1))</option>
+                      <option value="custom">自訂間距</option>
+                    </select>
+                  </label>
+                  <label class="field" id="qc-up-step-wrap" hidden>
+                    <span class="field-label">每階遞增</span>
+                    <input type="number" id="qc-up-step" class="input tabular" step="any" value="0.1">
+                  </label>
+                </div>
+                <div class="formula-preview tabular" id="qc-up-preview"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table strategy-table">
+              <thead>
+                <tr>
+                  <th class="col-level">階</th>
+                  <th class="th-down">下跌價位</th>
+                  <th class="th-down">倍數 / 幅度</th>
+                  <th class="th-up">上漲價位</th>
+                  <th class="th-up">倍數 / 幅度</th>
+                  <th class="col-qty" id="qc-qty-th">建議數量</th>
+                </tr>
+              </thead>
+              <tbody id="qc-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 新增標的 Modal -->
+  <div id="modal-add-stock" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-add-title">
+      <div class="modal-header">
+        <h3 id="modal-add-title">新增追蹤標的</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-add-stock" aria-label="關閉">✕</button>
+      </div>
+      <form id="add-stock-form" class="modal-body">
+        <label class="field">
+          <span class="field-label">股票名稱 / 代號 *</span>
+          <input type="text" id="new-stock-name" class="input" required placeholder="例如：台積電 2330">
+        </label>
+        <div class="form-row-2">
+          <label class="field">
+            <span class="field-label">預設基準價</span>
+            <input type="number" id="new-stock-base" class="input tabular" step="any" min="0" placeholder="例如：1000">
+          </label>
+          <label class="field">
+            <span class="field-label">計價單位</span>
+            <select id="new-stock-unit" class="select">
+              <option value="1000">張 (1,000股)</option>
+              <option value="1">股 (零股)</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label class="field">
+            <span class="field-label">下跌係數 / 模式</span>
+            <div class="inline-pair">
+              <input type="number" id="new-stock-down-factor" class="input tabular" step="any" value="0.9">
+              <select id="new-stock-down-mode" class="select">
+                <option value="power">次方</option>
+                <option value="linear">等差</option>
+                <option value="custom">自訂</option>
+              </select>
+            </div>
+          </label>
+          <label class="field">
+            <span class="field-label">上漲係數 / 模式</span>
+            <div class="inline-pair">
+              <input type="number" id="new-stock-up-factor" class="input tabular" step="any" value="1.1">
+              <select id="new-stock-up-mode" class="select">
+                <option value="power">次方</option>
+                <option value="linear">等差</option>
+                <option value="custom">自訂</option>
+              </select>
+            </div>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-add-stock">取消</button>
+          <button type="submit" class="btn btn-primary">建立標的</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 匯入 / 匯出 Modal -->
+  <div id="modal-io" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-io-title">
+      <div class="modal-header">
+        <h3 id="modal-io-title">匯入 / 匯出與資料管理</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-io" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body io-actions">
+        <p class="panel-desc">所有資料皆儲存在您的瀏覽器本機 (`localStorage`)，不會上傳至任何伺服器。建議定期匯出 JSON 備份。</p>
+        <div class="io-card">
+          <div>
+            <strong>匯出 JSON 完整備份</strong>
+            <p class="io-desc">包含所有標的、庫存明細、網格設定與已成交標記</p>
+          </div>
+          <button type="button" id="btn-export-json" class="btn btn-primary btn-sm">匯出 JSON</button>
+        </div>
+        <div class="io-card">
+          <div>
+            <strong>匯入 JSON 備份</strong>
+            <p class="io-desc">從先前匯出的 JSON 檔還原資料（將取代現有資料）</p>
+          </div>
+          <label class="btn btn-outline btn-sm file-btn">
+            選擇檔案
+            <input type="file" id="input-import-json" accept="application/json,.json" hidden>
+          </label>
+        </div>
+        <div class="io-card">
+          <div>
+            <strong>匯出 CSV 試算表</strong>
+            <p class="io-desc">含 UTF-8 BOM，Windows Excel 開啟中文不亂碼</p>
+          </div>
+          <button type="button" id="btn-export-csv" class="btn btn-outline btn-sm">匯出 CSV</button>
+        </div>
+        <div class="io-card io-card-danger">
+          <div>
+            <strong>重設為預設範例資料</strong>
+            <p class="io-desc">還原成內建的 4 組策略示範範例</p>
+          </div>
+          <button type="button" id="btn-reset-data" class="btn btn-danger-ghost btn-sm">重設資料</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 通知 -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="calc.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

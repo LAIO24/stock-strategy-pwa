@@ -156,6 +156,8 @@
   let state = loadState();
   let currentView = 'detail'; // 'detail' | 'calc'
   let searchQuery = '';
+  let mobileSectionTab = 'grids'; // 'grids' | 'holdings'
+  let mobileParamsOpen = false;
 
   const qcState = {
     basePrice: 100,
@@ -493,6 +495,21 @@
     countEl.textContent = String(state.stocks.length);
     totalCostEl.textContent = C.formatCurrency(portfolioCost);
 
+    // 手機版橫向快速切換列
+    const pillsEl = document.getElementById('mobile-stock-pills');
+    if (pillsEl) {
+      pillsEl.innerHTML = state.stocks
+        .map((s) => {
+          const active = currentView === 'detail' && s.id === state.activeStockId;
+          return (
+            '<button type="button" class="mobile-pill' + (active ? ' active' : '') + '" data-stock-id="' + escapeHtml(s.id) + '">' +
+            escapeHtml(s.name) +
+            '</button>'
+          );
+        })
+        .join('');
+    }
+
     const q = searchQuery.trim().toLowerCase();
     const filtered = q
       ? state.stocks.filter((s) => s.name.toLowerCase().includes(q))
@@ -570,6 +587,8 @@
     const u = unitLabel(unit);
 
     document.getElementById('holding-qty-label').textContent = '數量 (' + u + ')';
+    const mobileCountEl = document.getElementById('mobile-holdings-count');
+    if (mobileCountEl) mobileCountEl.textContent = String(stock.holdings.length);
 
     if (!stock.holdings.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="holdings-empty">尚無庫存紀錄，可在上方新增或從下方網格點「+入庫」</td></tr>';
@@ -582,11 +601,11 @@
         const sub = (Number(h.qty) || 0) * (Number(h.price) || 0) * unit;
         return (
           '<tr data-holding-id="' + escapeHtml(h.id) + '">' +
-          '<td><input type="number" class="cell-input tabular" data-field="qty" step="any" min="0" value="' + escapeHtml(h.qty) + '" aria-label="數量"></td>' +
-          '<td><input type="number" class="cell-input tabular" data-field="price" step="any" min="0" value="' + escapeHtml(h.price) + '" aria-label="成交價"></td>' +
-          '<td class="tabular subtotal-cell">' + C.formatCurrency(sub) + '</td>' +
-          '<td><input type="text" class="cell-input" data-field="note" value="' + escapeHtml(h.note || '') + '" placeholder="備註" aria-label="備註"></td>' +
-          '<td class="col-actions"><button type="button" class="btn btn-danger-ghost btn-xs" data-action="delete-holding" title="刪除">刪除</button></td>' +
+          '<td class="cell-h-qty" data-label="數量 (' + u + ')"><input type="number" class="cell-input tabular" data-field="qty" step="any" min="0" value="' + escapeHtml(h.qty) + '" aria-label="數量"></td>' +
+          '<td class="cell-h-price" data-label="成交價"><input type="number" class="cell-input tabular" data-field="price" step="any" min="0" value="' + escapeHtml(h.price) + '" aria-label="成交價"></td>' +
+          '<td class="tabular subtotal-cell cell-h-sub" data-label="小計">' + C.formatCurrency(sub) + '</td>' +
+          '<td class="cell-h-note" data-label="備註"><input type="text" class="cell-input" data-field="note" value="' + escapeHtml(h.note || '') + '" placeholder="備註" aria-label="備註"></td>' +
+          '<td class="col-actions cell-h-actions"><button type="button" class="btn btn-danger-ghost btn-xs" data-action="delete-holding" title="刪除">刪除</button></td>' +
           '</tr>'
         );
       })
@@ -673,6 +692,13 @@
       C.getFormulaPreview('down', grid.down.mode, grid.down.factor, grid.down.customStep, 4);
     document.getElementById('up-preview').textContent =
       C.getFormulaPreview('up', grid.up.mode, grid.up.factor, grid.up.customStep, 4);
+    const summaryEl = document.getElementById('grid-params-summary');
+    if (summaryEl) {
+      summaryEl.textContent =
+        '跌 ' + modeLabel(grid.down.mode) + '×' + grid.down.factor +
+        ' ／ 漲 ' + modeLabel(grid.up.mode) + '×' + grid.up.factor +
+        ' ／ ' + (grid.levels || 9) + '階';
+    }
   }
 
   function buildStrategyRowsHtml(grid, decimals, currentPrice, interactive) {
@@ -691,35 +717,57 @@
         const downPriceText = r.downValid ? C.formatNumber(r.downPrice, decimals) : '≤ 0（無效）';
         const upPriceText = r.upValid ? C.formatNumber(r.upPrice, decimals) : '≤ 0（無效）';
 
+        const downPctStr = r.downPct !== null ? (r.downPct > 0 ? '+' : '') + C.formatNumber(r.downPct, 1) + '%' : '';
+        const upPctStr = r.upPct !== null ? (r.upPct > 0 ? '+' : '') + C.formatNumber(r.upPct, 1) + '%' : '';
+
         const downMultText = Number.isFinite(r.downMult)
           ? '<span class="mult-main">×' + C.formatMultiplier(r.downMult) + '</span>' +
-            '<span class="mult-pct">(' + (r.downPct > 0 ? '+' : '') + C.formatNumber(r.downPct, 1) + '%)</span>'
+            '<span class="mult-pct">(' + downPctStr + ')</span>'
           : '—';
         const upMultText = Number.isFinite(r.upMult)
           ? '<span class="mult-main">×' + C.formatMultiplier(r.upMult) + '</span>' +
-            '<span class="mult-pct">(' + (r.upPct > 0 ? '+' : '') + C.formatNumber(r.upPct, 1) + '%)</span>'
+            '<span class="mult-pct">(' + upPctStr + ')</span>'
           : '—';
+
+        const downSubMult = Number.isFinite(r.downMult)
+          ? '<span class="price-sub-mult tabular">×' + C.formatMultiplier(r.downMult) + ' (' + downPctStr + ')</span>'
+          : '';
+        const upSubMult = Number.isFinite(r.upMult)
+          ? '<span class="price-sub-mult tabular">×' + C.formatMultiplier(r.upMult) + ' (' + upPctStr + ')</span>'
+          : '';
 
         const downCellInner = interactive
           ? '<div class="price-cell-inner">' +
               '<label class="price-check-label">' +
                 (r.downValid ? '<input type="checkbox" data-trigger="down" data-level="' + r.level + '"' + (downTriggered ? ' checked' : '') + '>' : '') +
-                '<span class="' + (r.downValid ? 'price-val price-down tabular' : 'price-invalid') + '">' + downPriceText + '</span>' +
+                '<span class="price-stack">' +
+                  '<span class="' + (r.downValid ? 'price-val price-down tabular' : 'price-invalid') + '">' + downPriceText + '</span>' +
+                  downSubMult +
+                '</span>' +
                 (downHit ? '<span class="badge badge-hit-down">已觸價</span>' : '') +
               '</label>' +
               (r.downValid ? '<button type="button" class="btn btn-add-holding btn-xs" data-action="quick-buy" data-level="' + r.level + '" data-price="' + r.downPrice + '" data-qty="' + (r.suggestedQty || 1) + '">+入庫</button>' : '') +
             '</div>'
-          : '<span class="' + (r.downValid ? 'price-val price-down tabular' : 'price-invalid') + '">' + downPriceText + '</span>';
+          : '<span class="price-stack">' +
+              '<span class="' + (r.downValid ? 'price-val price-down tabular' : 'price-invalid') + '">' + downPriceText + '</span>' +
+              downSubMult +
+            '</span>';
 
         const upCellInner = interactive
           ? '<div class="price-cell-inner">' +
               '<label class="price-check-label">' +
                 (r.upValid ? '<input type="checkbox" data-trigger="up" data-level="' + r.level + '"' + (upTriggered ? ' checked' : '') + '>' : '') +
-                '<span class="' + (r.upValid ? 'price-val price-up tabular' : 'price-invalid') + '">' + upPriceText + '</span>' +
+                '<span class="price-stack">' +
+                  '<span class="' + (r.upValid ? 'price-val price-up tabular' : 'price-invalid') + '">' + upPriceText + '</span>' +
+                  upSubMult +
+                '</span>' +
                 (upHit ? '<span class="badge badge-hit-up">已達標</span>' : '') +
               '</label>' +
             '</div>'
-          : '<span class="' + (r.upValid ? 'price-val price-up tabular' : 'price-invalid') + '">' + upPriceText + '</span>';
+          : '<span class="price-stack">' +
+              '<span class="' + (r.upValid ? 'price-val price-up tabular' : 'price-invalid') + '">' + upPriceText + '</span>' +
+              upSubMult +
+            '</span>';
 
         const qtyTd = showQty
           ? '<td class="col-qty tabular"><span class="qty-pill">' + r.suggestedQty + '</span></td>'
@@ -729,9 +777,9 @@
           '<tr>' +
           '<td class="col-level tabular">' + r.level + '</td>' +
           '<td class="cell-down' + (downTriggered ? ' cell-triggered' : '') + (downHit ? ' cell-hit' : '') + '">' + downCellInner + '</td>' +
-          '<td class="cell-down tabular">' + downMultText + '</td>' +
+          '<td class="cell-down tabular col-mult">' + downMultText + '</td>' +
           '<td class="cell-up' + (upTriggered ? ' cell-triggered' : '') + (upHit ? ' cell-hit' : '') + '">' + upCellInner + '</td>' +
-          '<td class="cell-up tabular">' + upMultText + '</td>' +
+          '<td class="cell-up tabular col-mult">' + upMultText + '</td>' +
           qtyTd +
           '</tr>'
         );
@@ -808,6 +856,7 @@
 
     emptyEl.hidden = true;
     contentEl.hidden = false;
+    contentEl.dataset.mobileTab = mobileSectionTab;
 
     document.getElementById('detail-name').value = stock.name;
     document.getElementById('detail-unit').value = String(stock.unitSize || 1000);
@@ -1070,6 +1119,43 @@
       saveState();
       closeMobileSidebar();
       renderAll();
+    });
+
+    // Mobile horizontal stock pills & section tabs & param toggle
+    document.getElementById('mobile-stock-pills').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-stock-id]');
+      if (!btn) return;
+      state.activeStockId = btn.dataset.stockId;
+      currentView = 'detail';
+      saveState();
+      renderAll();
+      btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    });
+
+    document.getElementById('btn-mobile-add-stock').addEventListener('click', () => {
+      openModal('modal-add-stock');
+    });
+
+    document.getElementById('mobile-section-tabs').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mobile-tab]');
+      if (!btn) return;
+      mobileSectionTab = btn.dataset.mobileTab;
+      document.getElementById('stock-detail-content').dataset.mobileTab = mobileSectionTab;
+      document.querySelectorAll('#mobile-section-tabs .mobile-sec-btn').forEach((b) => {
+        const active = b.dataset.mobileTab === mobileSectionTab;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+    });
+
+    document.getElementById('btn-toggle-params').addEventListener('click', () => {
+      mobileParamsOpen = !mobileParamsOpen;
+      const panel = document.getElementById('grid-advanced-params');
+      const btn = document.getElementById('btn-toggle-params');
+      const label = document.getElementById('toggle-params-label');
+      panel.classList.toggle('is-open', mobileParamsOpen);
+      btn.setAttribute('aria-expanded', String(mobileParamsOpen));
+      label.textContent = mobileParamsOpen ? '收合 ▴' : '調整 ▾';
     });
 
     // Add stock form

@@ -34,9 +34,9 @@
         <span>☁️</span>
         <span id="cloud-status-text" class="hide-sm">雲端同步</span>
       </button>
-      <button type="button" id="btn-quick-calc" class="btn btn-ghost">
+      <button type="button" id="btn-quick-calc" class="btn btn-ghost" title="快速試算">
         <span>⚡</span>
-        <span>快速試算</span>
+        <span class="hide-xs">快速試算</span>
       </button>
       <button type="button" id="btn-import-export" class="btn btn-ghost">
         <span>⇅</span>
@@ -74,6 +74,12 @@
 
     <!-- 右側主工作區 -->
     <main class="workspace">
+      <!-- 手機版橫向快速切換標的列 -->
+      <div id="mobile-stock-bar" class="mobile-stock-bar mobile-only" aria-label="快速切換標的">
+        <div id="mobile-stock-pills" class="mobile-stock-pills"></div>
+        <button type="button" id="btn-mobile-add-stock" class="mobile-pill mobile-pill-add">+ 新增</button>
+      </div>
+
       <!-- 標的詳情檢視 -->
       <section id="view-detail" class="view">
         <div id="empty-state" class="card empty-state" hidden>
@@ -82,7 +88,7 @@
           <button type="button" id="btn-empty-add" class="btn btn-primary">+ 新增第一個標的</button>
         </div>
 
-        <div id="stock-detail-content">
+        <div id="stock-detail-content" data-mobile-tab="grids">
           <!-- 標的標題列 -->
           <div class="card stock-header-card">
             <div class="stock-title-row">
@@ -142,8 +148,14 @@
             </div>
           </div>
 
+          <!-- 手機版區塊切換 -->
+          <div id="mobile-section-tabs" class="mobile-section-tabs" role="tablist" aria-label="切換策略網格與庫存明細">
+            <button type="button" class="mobile-sec-btn active" data-mobile-tab="grids" role="tab" aria-selected="true">📊 策略網格</button>
+            <button type="button" class="mobile-sec-btn" data-mobile-tab="holdings" role="tab" aria-selected="false">📦 庫存明細 <span id="mobile-holdings-count" class="tab-count tabular">0</span></button>
+          </div>
+
           <!-- 庫存區 -->
-          <section class="card panel" aria-labelledby="holdings-heading">
+          <section id="panel-holdings" class="card panel" aria-labelledby="holdings-heading">
             <div class="panel-header">
               <div>
                 <h2 id="holdings-heading" class="panel-title">庫存明細</h2>
@@ -189,7 +201,7 @@
           </section>
 
           <!-- 策略網格區 -->
-          <section class="card panel" aria-labelledby="grids-heading">
+          <section id="panel-grids" class="card panel" aria-labelledby="grids-heading">
             <div class="panel-header">
               <div>
                 <h2 id="grids-heading" class="panel-title">加減碼策略網格</h2>
@@ -211,87 +223,99 @@
             <!-- 單一網格檢視 -->
             <div id="grid-single-view">
               <div class="grid-params-panel">
-                <div class="param-base-row">
+                <div class="param-quick-bar">
                   <label class="field base-price-field">
                     <span class="field-label">基準價（丟入中心數字）</span>
                     <input type="number" id="grid-base-price" class="input input-lg tabular" step="any" min="0" placeholder="例如：33.3">
                   </label>
-                  <label class="field field-grow">
-                    <span class="field-label">網格標籤（選填）</span>
-                    <input type="text" id="grid-label" class="input" placeholder="例如：低檔波段、高點回測">
-                  </label>
-                  <label class="field param-sm-field">
-                    <span class="field-label">階數</span>
-                    <input type="number" id="grid-levels" class="input tabular" min="1" max="30" step="1">
-                  </label>
-                  <label class="field param-md-field">
-                    <span class="field-label">建議數量規則</span>
-                    <select id="grid-qty-rule" class="select">
-                      <option value="pyramid">金字塔 (1,1,2,2,3…)</option>
-                      <option value="fixed">等量 (每階 1)</option>
-                      <option value="linear">遞增 (1,2,3,4…)</option>
-                      <option value="double">倍增 (1,2,4,8…)</option>
-                      <option value="none">不顯示</option>
-                    </select>
-                  </label>
-                  <div class="param-delete-wrap">
-                    <button type="button" id="btn-delete-grid" class="btn btn-danger-ghost btn-sm" title="刪除此組網格">刪除此網格</button>
-                  </div>
+                  <button type="button" id="btn-toggle-params" class="param-toggle-btn" aria-expanded="false" aria-controls="grid-advanced-params">
+                    <span class="param-toggle-info">
+                      <span class="param-toggle-title">網格參數</span>
+                      <span id="grid-params-summary" class="param-toggle-summary tabular">跌 次方×0.9 ／ 漲 等差×1.1 ／ 9階</span>
+                    </span>
+                    <span id="toggle-params-label" class="param-toggle-arrow">調整 ▾</span>
+                  </button>
                 </div>
 
-                <div class="param-sides-grid">
-                  <!-- 下跌側 (買進/綠) -->
-                  <div class="side-config side-down">
-                    <div class="side-config-head">
-                      <span class="side-dot dot-down"></span>
-                      <strong>下跌側（買進 / 加碼）</strong>
+                <div id="grid-advanced-params" class="grid-advanced-params">
+                  <div class="param-base-row">
+                    <label class="field field-grow">
+                      <span class="field-label">網格標籤（選填）</span>
+                      <input type="text" id="grid-label" class="input" placeholder="例如：低檔波段、高點回測">
+                    </label>
+                    <label class="field param-sm-field">
+                      <span class="field-label">階數</span>
+                      <input type="number" id="grid-levels" class="input tabular" min="1" max="30" step="1">
+                    </label>
+                    <label class="field param-md-field">
+                      <span class="field-label">建議數量規則</span>
+                      <select id="grid-qty-rule" class="select">
+                        <option value="pyramid">金字塔 (1,1,2,2,3…)</option>
+                        <option value="fixed">等量 (每階 1)</option>
+                        <option value="linear">遞增 (1,2,3,4…)</option>
+                        <option value="double">倍增 (1,2,4,8…)</option>
+                        <option value="none">不顯示</option>
+                      </select>
+                    </label>
+                    <div class="param-delete-wrap">
+                      <button type="button" id="btn-delete-grid" class="btn btn-danger-ghost btn-sm" title="刪除此組網格">刪除此網格</button>
                     </div>
-                    <div class="side-fields">
-                      <label class="field">
-                        <span class="field-label">係數</span>
-                        <input type="number" id="down-factor" class="input tabular" step="any" placeholder="0.9">
-                      </label>
-                      <label class="field field-grow">
-                        <span class="field-label">計算模式</span>
-                        <select id="down-mode" class="select">
-                          <option value="power">次方 (rⁿ：0.9, 0.81, 0.729…)</option>
-                          <option value="linear">等差 (1-n·(1-r)：0.9, 0.8, 0.7…)</option>
-                          <option value="custom">自訂間距 (首階r，每階遞減)</option>
-                        </select>
-                      </label>
-                      <label class="field" id="down-step-wrap" hidden>
-                        <span class="field-label">每階遞減</span>
-                        <input type="number" id="down-step" class="input tabular" step="any" placeholder="0.09">
-                      </label>
-                    </div>
-                    <div class="formula-preview tabular" id="down-preview">×0.9 → ×0.81 → ×0.729</div>
                   </div>
 
-                  <!-- 上漲側 (賣出/紅) -->
-                  <div class="side-config side-up">
-                    <div class="side-config-head">
-                      <span class="side-dot dot-up"></span>
-                      <strong>上漲側（賣出 / 停利）</strong>
+                  <div class="param-sides-grid">
+                    <!-- 下跌側 (買進/綠) -->
+                    <div class="side-config side-down">
+                      <div class="side-config-head">
+                        <span class="side-dot dot-down"></span>
+                        <strong>下跌側（買進 / 加碼）</strong>
+                      </div>
+                      <div class="side-fields">
+                        <label class="field">
+                          <span class="field-label">係數</span>
+                          <input type="number" id="down-factor" class="input tabular" step="any" placeholder="0.9">
+                        </label>
+                        <label class="field field-grow">
+                          <span class="field-label">計算模式</span>
+                          <select id="down-mode" class="select">
+                            <option value="power">次方 (rⁿ：0.9, 0.81, 0.729…)</option>
+                            <option value="linear">等差 (1-n·(1-r)：0.9, 0.8, 0.7…)</option>
+                            <option value="custom">自訂間距 (首階r，每階遞減)</option>
+                          </select>
+                        </label>
+                        <label class="field" id="down-step-wrap" hidden>
+                          <span class="field-label">每階遞減</span>
+                          <input type="number" id="down-step" class="input tabular" step="any" placeholder="0.09">
+                        </label>
+                      </div>
+                      <div class="formula-preview tabular" id="down-preview">×0.9 → ×0.81 → ×0.729</div>
                     </div>
-                    <div class="side-fields">
-                      <label class="field">
-                        <span class="field-label">係數</span>
-                        <input type="number" id="up-factor" class="input tabular" step="any" placeholder="1.1">
-                      </label>
-                      <label class="field field-grow">
-                        <span class="field-label">計算模式</span>
-                        <select id="up-mode" class="select">
-                          <option value="power">次方 (rⁿ：1.1, 1.21, 1.331…)</option>
-                          <option value="linear">等差 (1+n·(r-1)：1.1, 1.2, 1.3…)</option>
-                          <option value="custom">自訂間距 (首階r，每階遞增)</option>
-                        </select>
-                      </label>
-                      <label class="field" id="up-step-wrap" hidden>
-                        <span class="field-label">每階遞增</span>
-                        <input type="number" id="up-step" class="input tabular" step="any" placeholder="0.1">
-                      </label>
+
+                    <!-- 上漲側 (賣出/紅) -->
+                    <div class="side-config side-up">
+                      <div class="side-config-head">
+                        <span class="side-dot dot-up"></span>
+                        <strong>上漲側（賣出 / 停利）</strong>
+                      </div>
+                      <div class="side-fields">
+                        <label class="field">
+                          <span class="field-label">係數</span>
+                          <input type="number" id="up-factor" class="input tabular" step="any" placeholder="1.1">
+                        </label>
+                        <label class="field field-grow">
+                          <span class="field-label">計算模式</span>
+                          <select id="up-mode" class="select">
+                            <option value="power">次方 (rⁿ：1.1, 1.21, 1.331…)</option>
+                            <option value="linear">等差 (1+n·(r-1)：1.1, 1.2, 1.3…)</option>
+                            <option value="custom">自訂間距 (首階r，每階遞增)</option>
+                          </select>
+                        </label>
+                        <label class="field" id="up-step-wrap" hidden>
+                          <span class="field-label">每階遞增</span>
+                          <input type="number" id="up-step" class="input tabular" step="any" placeholder="0.1">
+                        </label>
+                      </div>
+                      <div class="formula-preview tabular" id="up-preview">×1.1 → ×1.2 → ×1.3</div>
                     </div>
-                    <div class="formula-preview tabular" id="up-preview">×1.1 → ×1.2 → ×1.3</div>
                   </div>
                 </div>
               </div>
@@ -301,11 +325,11 @@
                   <thead>
                     <tr>
                       <th class="col-level">階</th>
-                      <th class="th-down">買進價（下跌）</th>
-                      <th class="th-down">倍數 / 幅度</th>
-                      <th class="th-up">賣出價（上漲）</th>
-                      <th class="th-up">倍數 / 幅度</th>
-                      <th class="col-qty" id="strategy-qty-th">建議數量</th>
+                      <th class="th-down">買進價<span class="hide-xs">（下跌）</span></th>
+                      <th class="th-down col-mult">倍數 / 幅度</th>
+                      <th class="th-up">賣出價<span class="hide-xs">（上漲）</span></th>
+                      <th class="th-up col-mult">倍數 / 幅度</th>
+                      <th class="col-qty" id="strategy-qty-th"><span class="hide-xs">建議</span>量</th>
                     </tr>
                   </thead>
                   <tbody id="strategy-tbody"></tbody>
@@ -437,10 +461,10 @@
                 <tr>
                   <th class="col-level">階</th>
                   <th class="th-down">下跌價位</th>
-                  <th class="th-down">倍數 / 幅度</th>
+                  <th class="th-down col-mult">倍數 / 幅度</th>
                   <th class="th-up">上漲價位</th>
-                  <th class="th-up">倍數 / 幅度</th>
-                  <th class="col-qty" id="qc-qty-th">建議數量</th>
+                  <th class="th-up col-mult">倍數 / 幅度</th>
+                  <th class="col-qty" id="qc-qty-th"><span class="hide-xs">建議</span>量</th>
                 </tr>
               </thead>
               <tbody id="qc-tbody"></tbody>

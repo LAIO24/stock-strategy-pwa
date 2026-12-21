@@ -1595,7 +1595,16 @@
     }
   }
 
+  function normalizeUrlPath() {
+    if (!location.protocol.startsWith('http')) return;
+    if (/\/index\.html$/i.test(location.pathname)) {
+      const cleanPath = location.pathname.replace(/\/index\.html$/i, '/');
+      history.replaceState(null, '', cleanPath + location.search + location.hash);
+    }
+  }
+
   function init() {
+    normalizeUrlPath();
     initTheme();
     bindEvents();
     renderAll();

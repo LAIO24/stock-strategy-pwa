@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stock-strategy-tracker-v2';
+const CACHE_NAME = 'stock-strategy-tracker-v3';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -56,7 +56,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
           return response;
         })
-        .catch(() => caches.match('./index.html'));
+        .catch(() => caches.match('./').then((r) => r || caches.match('./index.html')));
     })
   );
 });

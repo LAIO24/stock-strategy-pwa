@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stock-strategy-tracker-v1';
+const CACHE_NAME = 'stock-strategy-tracker-v2';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -35,6 +35,15 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  let url;
+  try {
+    url = new URL(event.request.url);
+  } catch (_) {
+    return;
+  }
+  // Never intercept cross-origin requests (e.g., Google Apps Script cloud sync API)
+  if (url.origin !== self.location.origin) return;
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;

@@ -25,6 +25,11 @@
       </div>
     </div>
     <nav class="header-actions" aria-label="工具列">
+      <button type="button" id="btn-cloud-sync" class="btn btn-ghost" title="Google Sheets 雲端同步設定">
+        <span id="cloud-status-dot" class="status-dot status-idle" aria-hidden="true"></span>
+        <span>☁️</span>
+        <span id="cloud-status-text" class="hide-sm">雲端同步</span>
+      </button>
       <button type="button" id="btn-quick-calc" class="btn btn-ghost">
         <span>⚡</span>
         <span>快速試算</span>
@@ -539,6 +544,53 @@
           </div>
           <button type="button" id="btn-reset-data" class="btn btn-danger-ghost btn-sm">重設資料</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 雲端同步 (Google Sheets / GAS) Modal -->
+  <div id="modal-cloud" class="modal-backdrop" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-cloud-title">
+      <div class="modal-header">
+        <h3 id="modal-cloud-title">☁️ 雲端同步（Google Sheets）</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-cloud" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="panel-desc">透過你自己的 Google 試算表 + Apps Script 保存資料，跨手機與電腦自動同步，且完全掌握在你的 Google 帳號內。</p>
+
+        <label class="field">
+          <span class="field-label">Google Apps Script Web App 網址</span>
+          <input type="url" id="cloud-gas-url" class="input" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
+        </label>
+
+        <label class="field">
+          <span class="field-label">同步驗證碼（選填，需與 Code.gs 的 SYNC_SECRET 一致）</span>
+          <input type="password" id="cloud-secret" class="input" placeholder="若未設定請留空" autocomplete="off">
+        </label>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="cloud-auto-sync" checked>
+          <span>變更資料時自動上傳至雲端（延遲約 2 秒防抖）</span>
+        </label>
+
+        <div id="cloud-sync-info" class="cloud-info-box">尚未設定雲端網址，目前僅儲存在本機瀏覽器。</div>
+
+        <div class="cloud-actions-row">
+          <button type="button" id="btn-cloud-save-cfg" class="btn btn-primary btn-sm">儲存設定並測試連線</button>
+          <button type="button" id="btn-cloud-push" class="btn btn-outline btn-sm">⬆ 立即上傳至雲端</button>
+          <button type="button" id="btn-cloud-pull" class="btn btn-outline btn-sm">⬇ 從雲端載入（覆蓋本機）</button>
+          <button type="button" id="btn-cloud-clear" class="btn btn-danger-ghost btn-sm">中斷雲端連線</button>
+        </div>
+
+        <details class="cloud-guide">
+          <summary>首次設定教學（約 2 分鐘，免費永久使用）</summary>
+          <ol>
+            <li>建立一份新的 <strong>Google 試算表</strong>，點選「擴充功能 → Apps Script」。</li>
+            <li>將專案中的 <code>gas/Code.gs</code> 內容完整貼入編輯器並儲存；上方函數選單選 <code>setupSheets</code> 按「執行」完成初始化。</li>
+            <li>點右上角「部署 → 新增部署作業 → 類型：網頁應用程式」：執行身分選「<strong>我</strong>」、誰可以存取選「<strong>所有人</strong>」，複製產生的 <code>.../exec</code> 網址貼到上方即可。</li>
+          </ol>
+          <p class="cloud-guide-note">提示：每次同步都會同時寫入 <code>00_完整狀態JSON</code>（還原用）、<code>01_庫存總覽</code> 與 <code>02_策略網格</code>（方便直接用試算表查看）。</p>
+        </details>
       </div>
     </div>
   </div>

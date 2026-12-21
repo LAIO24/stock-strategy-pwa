@@ -1,0 +1,302 @@
+/**
+ * ============================================================================
+ * 持股策略追蹤器 (stock-strategy-pwa) — Google Apps Script 雲端同步後端
+ * ----------------------------------------------------------------------------
+ * 架構：純前端 PWA + Google Sheets 資料庫 + GAS Web App API
+ * 執行環境：Google Apps Script (V8 Runtime)
+ *
+ * 【部署步驟】
+ * 1. 建立一份新的 Google 試算表。
+ * 2. 點選「擴充功能 → Apps Script」，將此檔案內容完整貼入 Code.gs 並儲存。
+ * 3. （選填）如需密碼保護，請在下方 SYNC_SECRET 填入自訂驗證碼（須與 App 內相同）。
+ * 4. 上方函數選單選擇 setupSheets 並點擊「執行」（首次執行需允許權限）。
+ * 5. 右上角「部署 → 新增部署作業 → 類型：網頁應用程式」：
+ *    - 執行身分：我
+ *    - 誰可以存取：所有人
+ * 6. 複製產生的 Web App 網址（.../exec），貼到 App 右上角「☁️ 雲端同步」設定中。
+ * ============================================================================
+ */
+
+// 選填：填入驗證碼以保護存取（留空字串 '' 表示不設驗證碼）
+const SYNC_SECRET = '';
+
+const CHUNK_SIZE = 45000;
+
+const SHEETS = {
+  STATE: '00_完整狀態JSON',
+  HOLDINGS: '01_庫存總覽',
+  GRIDS: '02_策略網格',
+};
+
+const HEADERS = {
+  [SHEETS.STATE]: ['區塊', '更新時間', '內容JSON'],
+  [SHEETS.HOLDINGS]: ['標的名稱', '單位', '數量', '成交價', '備註', '加權均價', '總投入成本', '目前市價', '更新時間'],
+  [SHEETS.GRIDS]: ['標的名稱', '網格標籤', '基準價', '階數', '下跌模式', '下跌係數', '買進價', '上漲模式', '上漲係數', '賣出價', '建議數量', '更新時間'],
+};
+
+/**
+ * 非破壞性初始化工作表（已存在的工作表不會清空資料）
+ */
+function setupSheets() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  Object.keys(HEADERS).forEach((name) => {
+    ensureSheet_(ss, name, HEADERS[name]);
+  });
+  return { ok: true, sheets: Object.keys(HEADERS) };
+}
+
+function ensureSheet_(ss, name, headers) {
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  }
+  return sheet;
+}
+
+function jsonResponse_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function isAuthorized_(provided) {
+  if (!SYNC_SECRET) return true;
+  return String(provided || '') === String(SYNC_SECRET);
+}
+
+function readStateFromSheet_(ss) {
+  const sheet = ensureSheet_(ss, SHEETS.STATE, HEADERS[SHEETS.STATE]);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    return { hasData: false, updatedAt: null, state: null };
+  }
+  const rows = sheet.getRange(2, 1, lastRow - 1, 3).getValues();
+  rows.sort((a, b) => Number(a[0]) - Number(b[0]));
+  const updatedAt = rows[0][1] ? String(rows[0][1]) : null;
+  const raw = rows.map((r) => String(r[2] || '')).join('');
+  if (!raw) {
+    return { hasData: false, updatedAt, state: null };
+  }
+  const state = JSON.parse(raw);
+  return { hasData: true, updatedAt: updatedAt || state.updatedAt || null, state };
+}
+
+function writeMirrorSheets_(ss, state, updatedAt) {
+  const stocks = Array.isArray(state.stocks) ? state.stocks : [];
+
+  // 01_庫存總覽
+  const hSheet = ensureSheet_(ss, SHEETS.HOLDINGS, HEADERS[SHEETS.HOLDINGS]);
+  const hRows = [];
+  stocks.forEach((s) => {
+    const unitSize = Number(s.unitSize) === 1 ? 1 : 1000;
+    const unitLabel = unitSize === 1 ? '股' : '張';
+    const holdings = Array.isArray(s.holdings) ? s.holdings : [];
+    let totalQty = 0;
+    let weightedSum = 0;
+    holdings.forEach((h) => {
+      const q = Number(h.qty) || 0;
+      const p = Number(h.price) || 0;
+      if (q > 0 && p >= 0) {
+        totalQty += q;
+        weightedSum += q * p;
+      }
+    });
+    const avgCost = totalQty > 0 ? Number((weightedSum / totalQty).toFixed(4)) : 0;
+    const totalCost = Math.round(weightedSum * unitSize);
+    const cp = s.currentPrice !== null && s.currentPrice !== undefined && s.currentPrice !== '' ? Number(s.currentPrice) : '';
+
+    if (holdings.length === 0) {
+      hRows.push([s.name || '', unitLabel, 0, '', '尚無庫存', '', 0, cp, updatedAt]);
+    } else {
+      holdings.forEach((h) => {
+        hRows.push([
+          s.name || '',
+          unitLabel,
+          Number(h.qty) || 0,
+          Number(h.price) || 0,
+          h.note || '',
+          avgCost,
+          totalCost,
+          cp,
+          updatedAt,
+        ]);
+      });
+    }
+  });
+  replaceSheetData_(hSheet, HEADERS[SHEETS.HOLDINGS], hRows);
+
+  // 02_策略網格
+  const gSheet = ensureSheet_(ss, SHEETS.GRIDS, HEADERS[SHEETS.GRIDS]);
+  const gRows = [];
+  stocks.forEach((s) => {
+    const dec = Math.min(6, Math.max(0, Number(s.decimals) || 2));
+    const grids = Array.isArray(s.grids) ? s.grids : [];
+    grids.forEach((g) => {
+      const base = Number(g.basePrice);
+      const hasBase = Number.isFinite(base) && base > 0;
+      const levels = Math.min(30, Math.max(1, Math.floor(Number(g.levels) || 9)));
+      const down = g.down || { mode: 'power', factor: 0.9, customStep: 0.09 };
+      const up = g.up || { mode: 'linear', factor: 1.1, customStep: 0.1 };
+      for (let lv = 1; lv <= levels; lv++) {
+        const dm = computeMult_('down', down.mode, Number(down.factor), lv, Number(down.customStep));
+        const um = computeMult_('up', up.mode, Number(up.factor), lv, Number(up.customStep));
+        const dPrice = hasBase && Number.isFinite(dm) && dm > 0 ? Number((base * dm).toFixed(dec)) : '';
+        const uPrice = hasBase && Number.isFinite(um) && um > 0 ? Number((base * um).toFixed(dec)) : '';
+        const qty = computeQty_(g.qtyRule || 'pyramid', lv);
+        gRows.push([
+          s.name || '',
+          g.label || '',
+          hasBase ? base : '',
+          lv,
+          modeLabel_(down.mode),
+          down.factor,
+          dPrice,
+          modeLabel_(up.mode),
+          up.factor,
+          uPrice,
+          qty,
+          updatedAt,
+        ]);
+      }
+    });
+  });
+  replaceSheetData_(gSheet, HEADERS[SHEETS.GRIDS], gRows);
+}
+
+function replaceSheetData_(sheet, headers, rows) {
+  sheet.clearContents();
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  sheet.setFrozenRows(1);
+  if (rows.length > 0) {
+    sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+  }
+}
+
+function computeMult_(direction, mode, factor, level, customStep) {
+  if (!Number.isFinite(factor)) return NaN;
+  if (mode === 'power') return Math.pow(factor, level);
+  if (mode === 'linear') {
+    return direction === 'down' ? 1 - level * (1 - factor) : 1 + level * (factor - 1);
+  }
+  if (mode === 'custom') {
+    const step = Number.isFinite(customStep) ? customStep : 0;
+    return direction === 'down' ? factor - (level - 1) * Math.abs(step) : factor + (level - 1) * step;
+  }
+  return Math.pow(factor, level);
+}
+
+function computeQty_(rule, level) {
+  switch (rule) {
+    case 'pyramid': return Math.ceil(level / 2);
+    case 'fixed': return 1;
+    case 'linear': return level;
+    case 'double': return Math.pow(2, level - 1);
+    case 'none': return '';
+    default: return Math.ceil(level / 2);
+  }
+}
+
+function modeLabel_(mode) {
+  if (mode === 'power') return '次方';
+  if (mode === 'linear') return '等差';
+  if (mode === 'custom') return '自訂';
+  return String(mode || '');
+}
+
+/**
+ * GET API:
+ * - ?action=ping&secret=...
+ * - ?action=load&secret=...
+ */
+function doGet(e) {
+  try {
+    const params = (e && e.parameter) || {};
+    if (!isAuthorized_(params.secret)) {
+      return jsonResponse_({ ok: false, error: '驗證碼錯誤，請檢查同步驗證碼設定。' });
+    }
+    const action = String(params.action || 'load');
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const data = readStateFromSheet_(ss);
+
+    if (action === 'ping') {
+      return jsonResponse_({
+        ok: true,
+        app: 'stock-strategy-pwa',
+        hasData: data.hasData,
+        updatedAt: data.updatedAt,
+        stockCount: data.state && Array.isArray(data.state.stocks) ? data.state.stocks.length : 0,
+      });
+    }
+
+    return jsonResponse_({
+      ok: true,
+      hasData: data.hasData,
+      updatedAt: data.updatedAt,
+      state: data.state,
+    });
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+/**
+ * POST API (frontend sends Content-Type: text/plain;charset=utf-8 to avoid CORS preflight):
+ * - { action: 'save', secret: '...', state: { version: 1, stocks: [...] } }
+ */
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    return jsonResponse_({ ok: false, error: '系統忙碌中，請稍後再試。' });
+  }
+  try {
+    const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
+    const body = JSON.parse(rawBody);
+
+    if (!isAuthorized_(body.secret)) {
+      return jsonResponse_({ ok: false, error: '驗證碼錯誤，請檢查同步驗證碼設定。' });
+    }
+
+    if (body.action !== 'save') {
+      return jsonResponse_({ ok: false, error: '不支援的操作：' + body.action });
+    }
+
+    const incoming = body.state;
+    if (!incoming || !Array.isArray(incoming.stocks)) {
+      return jsonResponse_({ ok: false, error: '資料格式錯誤（缺少 stocks 陣列）。' });
+    }
+
+    const updatedAt = incoming.updatedAt || new Date().toISOString();
+    incoming.updatedAt = updatedAt;
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const stateSheet = ensureSheet_(ss, SHEETS.STATE, HEADERS[SHEETS.STATE]);
+    const serialized = JSON.stringify(incoming);
+
+    const chunkRows = [];
+    for (let i = 0; i < serialized.length; i += CHUNK_SIZE) {
+      chunkRows.push([Math.floor(i / CHUNK_SIZE), updatedAt, serialized.slice(i, i + CHUNK_SIZE)]);
+    }
+    if (chunkRows.length === 0) {
+      chunkRows.push([0, updatedAt, '{}']);
+    }
+
+    replaceSheetData_(stateSheet, HEADERS[SHEETS.STATE], chunkRows);
+    writeMirrorSheets_(ss, incoming, updatedAt);
+
+    return jsonResponse_({
+      ok: true,
+      updatedAt,
+      stockCount: incoming.stocks.length,
+    });
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    lock.releaseLock();
+  }
+}

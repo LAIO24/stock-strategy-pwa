@@ -4,8 +4,11 @@
   const C = window.StockCalc;
   const STORAGE_KEY = 'stock_strategy_tracker_v1';
   const THEME_KEY = 'stock_strategy_theme_v1';
+  const CLOUD_KEY = 'stock_strategy_cloud_v1';
 
   let toastTimer = null;
+  let autoSyncTimer = null;
+  let cloudCfg = loadCloudCfg();
 
   function uid(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
@@ -178,11 +181,220 @@
     return createSeedState();
   }
 
-  function saveState() {
+  function saveState(skipCloud) {
+    state.updatedAt = new Date().toISOString();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (_) {
       showToast('儲存空間不足，請先匯出 JSON 備份');
+    }
+    if (!skipCloud) {
+      scheduleAutoCloudPush();
+    }
+  }
+
+  /* ---- 雲端同步 (Google Sheets / GAS) ---- */
+
+  function loadCloudCfg() {
+    try {
+      const raw = localStorage.getItem(CLOUD_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            gasUrl: String(parsed.gasUrl || '').trim(),
+            secret: String(parsed.secret || ''),
+            autoSync: parsed.autoSync !== false,
+            lastSyncedAt: parsed.lastSyncedAt || null,
+          };
+        }
+      }
+    } catch (_) {}
+    return { gasUrl: '', secret: '', autoSync: true, lastSyncedAt: null };
+  }
+
+  function saveCloudCfg() {
+    try {
+      localStorage.setItem(CLOUD_KEY, JSON.stringify(cloudCfg));
+    } catch (_) {}
+  }
+
+  function formatTimeShort(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('zh-TW', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+  }
+
+  function setCloudStatus(mode, label, detailMsg) {
+    const dot = document.getElementById('cloud-status-dot');
+    const txt = document.getElementById('cloud-status-text');
+    const info = document.getElementById('cloud-sync-info');
+
+    if (dot) {
+      dot.className = 'status-dot status-' + mode;
+    }
+    if (txt) {
+      txt.textContent = label || '雲端同步';
+    }
+    if (info && detailMsg !== undefined) {
+      info.textContent = detailMsg;
+      info.classList.remove('is-ok', 'is-err');
+      if (mode === 'synced') info.classList.add('is-ok');
+      else if (mode === 'error') info.classList.add('is-err');
+    }
+  }
+
+  function syncCloudModalUI() {
+    document.getElementById('cloud-gas-url').value = cloudCfg.gasUrl || '';
+    document.getElementById('cloud-secret').value = cloudCfg.secret || '';
+    document.getElementById('cloud-auto-sync').checked = cloudCfg.autoSync !== false;
+
+    const hasUrl = Boolean(cloudCfg.gasUrl);
+    document.getElementById('btn-cloud-push').disabled = !hasUrl;
+    document.getElementById('btn-cloud-pull').disabled = !hasUrl;
+    document.getElementById('btn-cloud-clear').disabled = !hasUrl;
+
+    if (!hasUrl) {
+      setCloudStatus('idle', '雲端同步', '尚未設定雲端網址，目前僅儲存在本機瀏覽器。');
+    } else if (cloudCfg.lastSyncedAt) {
+      setCloudStatus('synced', '已同步', '上次同步時間：' + formatTimeShort(cloudCfg.lastSyncedAt));
+    } else {
+      setCloudStatus('idle', '待同步', '已設定雲端網址，尚未同步資料。');
+    }
+  }
+
+  function buildGasGetUrl(action) {
+    const sep = cloudCfg.gasUrl.includes('?') ? '&' : '?';
+    let url = cloudCfg.gasUrl + sep + 'action=' + encodeURIComponent(action);
+    if (cloudCfg.secret) {
+      url += '&secret=' + encodeURIComponent(cloudCfg.secret);
+    }
+    return url;
+  }
+
+  function scheduleAutoCloudPush() {
+    if (!cloudCfg.gasUrl || !cloudCfg.autoSync) return;
+    clearTimeout(autoSyncTimer);
+    setCloudStatus('syncing', '待上傳…');
+    autoSyncTimer = setTimeout(() => {
+      cloudPush(true);
+    }, 1800);
+  }
+
+  async function cloudPing() {
+    if (!cloudCfg.gasUrl) return;
+    setCloudStatus('syncing', '連線中…', '正在測試 Google Sheets 連線…');
+    try {
+      const res = await fetch(buildGasGetUrl('ping'), { method: 'GET' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '連線回應異常');
+      const msg = data.hasData
+        ? '連線成功！雲端已有 ' + data.stockCount + ' 檔標的（更新於 ' + formatTimeShort(data.updatedAt) + '）。'
+        : '連線成功！雲端試算表目前是空的，可按「立即上傳至雲端」建立初始備份。';
+      setCloudStatus('synced', '已連線', msg);
+      showToast('☁️ 雲端連線成功');
+    } catch (err) {
+      setCloudStatus('error', '連線失敗', '連線失敗：' + (err && err.message ? err.message : err) + '。請確認已部署為「所有人」存取且網址結尾為 /exec。');
+      showToast('雲端連線失敗');
+    }
+  }
+
+  async function cloudPush(silent) {
+    if (!cloudCfg.gasUrl) {
+      if (!silent) showToast('請先設定 Google Apps Script 網址');
+      return;
+    }
+    clearTimeout(autoSyncTimer);
+    setCloudStatus('syncing', '上傳中…', silent ? undefined : '正在上傳資料至 Google Sheets…');
+    try {
+      const payload = {
+        action: 'save',
+        secret: cloudCfg.secret || '',
+        state: {
+          ...state,
+          updatedAt: state.updatedAt || new Date().toISOString(),
+        },
+      };
+      // Must use text/plain to prevent GAS CORS preflight failure
+      const res = await fetch(cloudCfg.gasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '上傳失敗');
+      cloudCfg.lastSyncedAt = data.updatedAt || new Date().toISOString();
+      state.updatedAt = cloudCfg.lastSyncedAt;
+      saveCloudCfg();
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (_) {}
+      setCloudStatus('synced', '已同步', '已上傳 ' + data.stockCount + ' 檔標的（' + formatTimeShort(cloudCfg.lastSyncedAt) + '）。');
+      if (!silent) showToast('☁️ 已成功上傳至雲端');
+    } catch (err) {
+      setCloudStatus('error', '同步失敗', '上傳失敗：' + (err && err.message ? err.message : err));
+      if (!silent) showToast('雲端上傳失敗');
+    }
+  }
+
+  async function cloudPull(isStartup) {
+    if (!cloudCfg.gasUrl) {
+      if (!isStartup) showToast('請先設定 Google Apps Script 網址');
+      return;
+    }
+    if (!isStartup && state.stocks.length > 0) {
+      if (!confirm('確定要從雲端載入並覆蓋目前的本機資料嗎？')) return;
+    }
+    setCloudStatus('syncing', '同步中…', isStartup ? undefined : '正在從 Google Sheets 讀取最新資料…');
+    try {
+      const res = await fetch(buildGasGetUrl('load'), { method: 'GET' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '讀取失敗');
+
+      if (!data.hasData || !data.state || !Array.isArray(data.state.stocks)) {
+        if (isStartup) {
+          setCloudStatus('idle', '雲端空白');
+        } else {
+          setCloudStatus('idle', '雲端空白', '雲端試算表目前尚無資料，請先按「立即上傳至雲端」。');
+          showToast('雲端目前尚無資料');
+        }
+        return;
+      }
+
+      const cloudTime = data.updatedAt ? Date.parse(data.updatedAt) : 0;
+      const localTime = state.updatedAt ? Date.parse(state.updatedAt) : 0;
+
+      if (isStartup && localTime > 0 && cloudTime <= localTime) {
+        cloudCfg.lastSyncedAt = data.updatedAt || cloudCfg.lastSyncedAt;
+        saveCloudCfg();
+        setCloudStatus('synced', '已同步');
+        return;
+      }
+
+      state = data.state;
+      state.updatedAt = data.updatedAt || new Date().toISOString();
+      if (!state.activeStockId && state.stocks[0]) state.activeStockId = state.stocks[0].id;
+      cloudCfg.lastSyncedAt = state.updatedAt;
+      saveCloudCfg();
+      saveState(true);
+      currentView = 'detail';
+      renderAll();
+      setCloudStatus('synced', '已同步', '已從雲端載入 ' + state.stocks.length + ' 檔標的（' + formatTimeShort(state.updatedAt) + '）。');
+      showToast('☁️ 已從雲端同步最新資料');
+    } catch (err) {
+      setCloudStatus('error', '同步失敗', '載入失敗：' + (err && err.message ? err.message : err));
+      if (!isStartup) showToast('雲端載入失敗');
     }
   }
 
@@ -790,6 +1002,49 @@
     document.getElementById('btn-add-stock').addEventListener('click', () => openModal('modal-add-stock'));
     document.getElementById('btn-empty-add').addEventListener('click', () => openModal('modal-add-stock'));
     document.getElementById('btn-import-export').addEventListener('click', () => openModal('modal-io'));
+    document.getElementById('btn-cloud-sync').addEventListener('click', () => {
+      syncCloudModalUI();
+      openModal('modal-cloud');
+    });
+
+    // Cloud Sync modal actions
+    document.getElementById('btn-cloud-save-cfg').addEventListener('click', async () => {
+      const url = document.getElementById('cloud-gas-url').value.trim();
+      const secret = document.getElementById('cloud-secret').value;
+      const autoSync = document.getElementById('cloud-auto-sync').checked;
+      if (url && !/^https:\/\/script\.google\.com\//.test(url)) {
+        if (!confirm('這個網址看起來不是標準的 Google Apps Script 網址（https://script.google.com/...），確定要繼續儲存嗎？')) {
+          return;
+        }
+      }
+      cloudCfg.gasUrl = url;
+      cloudCfg.secret = secret;
+      cloudCfg.autoSync = autoSync;
+      saveCloudCfg();
+      syncCloudModalUI();
+      if (url) {
+        await cloudPing();
+      } else {
+        showToast('已清除雲端網址設定');
+      }
+    });
+
+    document.getElementById('cloud-auto-sync').addEventListener('change', (e) => {
+      cloudCfg.autoSync = e.target.checked;
+      saveCloudCfg();
+    });
+
+    document.getElementById('btn-cloud-push').addEventListener('click', () => cloudPush(false));
+    document.getElementById('btn-cloud-pull').addEventListener('click', () => cloudPull(false));
+
+    document.getElementById('btn-cloud-clear').addEventListener('click', () => {
+      if (!confirm('確定要中斷雲端連線嗎？（本機與 Google 試算表的資料皆會保留）')) return;
+      clearTimeout(autoSyncTimer);
+      cloudCfg = { gasUrl: '', secret: '', autoSync: true, lastSyncedAt: null };
+      saveCloudCfg();
+      syncCloudModalUI();
+      showToast('已中斷雲端連線');
+    });
 
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
       btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
@@ -1328,6 +1583,7 @@
       if (e.key === 'Escape') {
         closeModal('modal-add-stock');
         closeModal('modal-io');
+        closeModal('modal-cloud');
         closeMobileSidebar();
       }
     });
@@ -1344,6 +1600,11 @@
     bindEvents();
     renderAll();
     registerServiceWorker();
+    if (cloudCfg.gasUrl) {
+      cloudPull(true);
+    } else {
+      setCloudStatus('idle', '雲端同步');
+    }
   }
 
   init();

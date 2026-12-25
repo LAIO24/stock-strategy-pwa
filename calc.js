@@ -237,6 +237,225 @@
     return 'NT$' + Math.round(Number(val)).toLocaleString('zh-TW');
   }
 
+  /**
+   * 計算成長性預估本益比與目標價（內部全程保留完整浮點精度，不提前四捨五入）
+   * @param {number|string} growthPct - 年複合成長率百分比（例如 20 代表 20%）
+   * @param {number|string} years - 複合成長年數 N
+   * @param {number|string} basePE - 基礎本益比
+   * @param {number|string} mos - 安全邊際係數（例如 0.85）
+   * @param {number|string|null} [eps] - 目前 EPS（選填）
+   */
+  function computePeMetrics(growthPct, years, basePE, mos, eps) {
+    const gPct = toFiniteNumber(growthPct, NaN);
+    const n = toFiniteNumber(years, NaN);
+    const bPe = toFiniteNumber(basePE, NaN);
+    const m = toFiniteNumber(mos, NaN);
+    const e = toFiniteNumber(eps, NaN);
+
+    const g = gPct / 100;
+    const valid =
+      Number.isFinite(gPct) &&
+      Number.isFinite(n) && n > 0 &&
+      Number.isFinite(bPe) && bPe > 0 &&
+      Number.isFinite(m) && m > 0 &&
+      (1 + g) > 0;
+
+    if (!valid) {
+      return {
+        valid: false,
+        growthPct: Number.isFinite(gPct) ? gPct : null,
+        compoundMult: null,
+        estPE: null,
+        mosPE: null,
+        fairPrice: null,
+        mosPrice: null,
+      };
+    }
+
+    const compoundMult = Math.pow(1 + g, n);
+    const estPE = bPe * compoundMult;
+    const mosPE = estPE * m;
+    const hasEps = Number.isFinite(e) && e > 0;
+    const fairPrice = hasEps ? e * estPE : null;
+    const mosPrice = hasEps ? e * mosPE : null;
+
+    return {
+      valid: true,
+      growthPct: gPct,
+      compoundMult,
+      estPE,
+      mosPE,
+      fairPrice,
+      mosPrice,
+    };
+  }
+
+  /**
+   * 產生 5% ~ 100%（每 5% 一階，共 20 列）固定級距預估本益比對照表
+   */
+  function generateFixedPeTable(years, basePE, mos, quickEps) {
+    const rows = [];
+    for (let pct = 5; pct <= 100; pct += 5) {
+      rows.push(computePeMetrics(pct, years, basePE, mos, quickEps));
+    }
+    return rows;
+  }
+
+  /**
+   * 反向計分規則：第 r 名得分 = N - r + 1
+   */
+  function computeRankScore(rank, topN) {
+    const r = Math.floor(toFiniteNumber(rank, 0));
+    const n = Math.floor(toFiniteNumber(topN, 0));
+    if (n <= 0 || r < 1 || r > n) return 0;
+    return n - r + 1;
+  }
+
+  /**
+   * 標準化股票名稱／代號（去除前後與多餘連續空白）
+   */
+  function normalizeStockToken(name) {
+    return String(name === null || name === undefined ? '' : name)
+      .trim()
+      .replace(/\s+/g, ' ');
+  }
+
+  /**
+   * 純 UTC 日曆加減天數，避免時區/夏令時間偏移
+   * @param {string} isoDate - 'YYYY-MM-DD'
+   * @param {number} deltaDays
+   */
+  function shiftIsoDate(isoDate, deltaDays) {
+    const parts = String(isoDate || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some((x) => !Number.isFinite(x))) return '';
+    const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + Math.trunc(deltaDays)));
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return y + '-' + m + '-' + day;
+  }
+
+  /**
+   * 取得所有出現過的股票名稱清單（去重排序，供自動補全使用）
+   */
+  function getAllKnownRankingStocks(recordsMap, extraNames) {
+    const set = new Set();
+    if (recordsMap && typeof recordsMap === 'object') {
+      Object.keys(recordsMap).forEach((date) => {
+        const rec = recordsMap[date];
+        if (!rec || !Array.isArray(rec.items)) return;
+        rec.items.forEach((raw) => {
+          const token = normalizeStockToken(raw);
+          if (token) set.add(token);
+        });
+      });
+    }
+    if (Array.isArray(extraNames)) {
+      extraNames.forEach((raw) => {
+        const token = normalizeStockToken(raw);
+        if (token) set.add(token);
+      });
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+  }
+
+  /**
+   * 計算區間總分排行榜
+   * @param {object} recordsMap - { 'YYYY-MM-DD': { date, topN, items: string[] } }
+   * @param {object} options - { mode, days, startDate, endDate, referenceDate }
+   */
+  function computeRankingLeaderboard(recordsMap, options) {
+    const opts = options || {};
+    const mode = opts.mode || 'calendar_days';
+    const rawDays = Math.floor(toFiniteNumber(opts.days, 30));
+    const days = Math.max(1, Number.isFinite(rawDays) ? rawDays : 30);
+    const refDate = opts.referenceDate || '';
+    const map = recordsMap && typeof recordsMap === 'object' ? recordsMap : {};
+
+    // 找出所有至少有一筆有效股票的日期，由新到舊排序
+    const validDates = Object.keys(map)
+      .filter((d) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+        const rec = map[d];
+        return rec && Array.isArray(rec.items) && rec.items.some((x) => normalizeStockToken(x) !== '');
+      })
+      .sort((a, b) => b.localeCompare(a));
+
+    let matchedDates = [];
+    let rangeLabel = '';
+
+    if (mode === 'recorded_days') {
+      matchedDates = validDates.slice(0, days);
+      rangeLabel = matchedDates.length
+        ? '最近 ' + matchedDates.length + ' 個有紀錄日（' + matchedDates[matchedDates.length - 1] + ' ～ ' + matchedDates[0] + '）'
+        : '最近 ' + days + ' 個有紀錄日（目前無紀錄）';
+    } else if (mode === 'custom_range') {
+      const start = opts.startDate || '';
+      const end = opts.endDate || '';
+      matchedDates = validDates.filter((d) => (!start || d >= start) && (!end || d <= end));
+      rangeLabel = (start || '最早') + ' ～ ' + (end || '最新');
+    } else {
+      // calendar_days
+      const end = refDate || (validDates[0] || '');
+      const start = end ? shiftIsoDate(end, -(days - 1)) : '';
+      matchedDates = end
+        ? validDates.filter((d) => d >= start && d <= end)
+        : [];
+      rangeLabel = start && end ? '近 ' + days + ' 天（' + start + ' ～ ' + end + '）' : '近 ' + days + ' 天';
+    }
+
+    const agg = Object.create(null);
+
+    matchedDates.forEach((date) => {
+      const rec = map[date];
+      const topN = Math.max(1, Math.floor(toFiniteNumber(rec.topN, rec.items.length || 10)));
+      const limit = Math.min(topN, rec.items.length);
+      for (let i = 0; i < limit; i++) {
+        const stock = normalizeStockToken(rec.items[i]);
+        if (!stock) continue;
+        const rank = i + 1;
+        const score = computeRankScore(rank, topN);
+        if (!agg[stock]) {
+          agg[stock] = {
+            stock,
+            totalScore: 0,
+            appearances: 0,
+            bestRank: rank,
+            lastDate: date,
+            details: [],
+          };
+        }
+        const entry = agg[stock];
+        entry.totalScore += score;
+        entry.appearances += 1;
+        if (rank < entry.bestRank) entry.bestRank = rank;
+        if (date > entry.lastDate) entry.lastDate = date;
+        entry.details.push({ date, rank, topN, score });
+      }
+    });
+
+    const rows = Object.keys(agg).map((k) => {
+      const e = agg[k];
+      e.avgScore = e.appearances > 0 ? cleanFloat(e.totalScore / e.appearances) : 0;
+      e.details.sort((a, b) => (b.date !== a.date ? b.date.localeCompare(a.date) : a.rank - b.rank));
+      return e;
+    });
+
+    rows.sort((a, b) => {
+      if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+      if (b.appearances !== a.appearances) return b.appearances - a.appearances;
+      if (a.bestRank !== b.bestRank) return a.bestRank - b.bestRank;
+      if (b.lastDate !== a.lastDate) return b.lastDate.localeCompare(a.lastDate);
+      return a.stock.localeCompare(b.stock, 'zh-Hant');
+    });
+
+    return {
+      rows,
+      matchedDates,
+      rangeLabel,
+    };
+  }
+
   return {
     cleanFloat,
     computeMultiplier,
@@ -247,5 +466,12 @@
     formatMultiplier,
     formatCurrency,
     getFormulaPreview,
+    computePeMetrics,
+    generateFixedPeTable,
+    computeRankScore,
+    normalizeStockToken,
+    shiftIsoDate,
+    getAllKnownRankingStocks,
+    computeRankingLeaderboard,
   };
 });

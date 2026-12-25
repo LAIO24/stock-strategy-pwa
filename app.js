@@ -153,11 +153,105 @@
     };
   }
 
+  function getLocalTodayIso() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + day;
+  }
+
+  function defaultPeCustomRow() {
+    return { id: uid('pe'), name: '', eps: '', growthPct: '' };
+  }
+
+  function defaultPeEstimator() {
+    return {
+      years: 3,
+      basePE: 10,
+      mos: 0.85,
+      quickEps: '',
+      customRows: [
+        defaultPeCustomRow(),
+        defaultPeCustomRow(),
+        defaultPeCustomRow(),
+        defaultPeCustomRow(),
+        defaultPeCustomRow(),
+      ],
+    };
+  }
+
+  function defaultDailyRankings() {
+    return {
+      defaultTopN: 10,
+      records: {},
+      statsConfig: {
+        mode: 'calendar_days',
+        days: 30,
+        startDate: '',
+        endDate: '',
+      },
+    };
+  }
+
+  function normalizeState(raw) {
+    const st = raw && typeof raw === 'object' ? raw : createSeedState();
+    if (!Array.isArray(st.stocks)) st.stocks = [];
+    if (!st.gridViewMode) st.gridViewMode = 'single';
+
+    // 向下相容：保留原有庫存與策略，補齊新分頁預設結構
+    if (!st.peEstimator || typeof st.peEstimator !== 'object') {
+      st.peEstimator = defaultPeEstimator();
+    } else {
+      const pe = st.peEstimator;
+      if (!(Number(pe.years) > 0)) pe.years = 3;
+      if (!(Number(pe.basePE) > 0)) pe.basePE = 10;
+      if (!(Number(pe.mos) > 0)) pe.mos = 0.85;
+      if (pe.quickEps === undefined || pe.quickEps === null) pe.quickEps = '';
+      if (!Array.isArray(pe.customRows)) {
+        pe.customRows = defaultPeEstimator().customRows;
+      } else {
+        pe.customRows = pe.customRows.map((r) => ({
+          id: (r && r.id) || uid('pe'),
+          name: r && r.name !== undefined && r.name !== null ? String(r.name) : '',
+          eps: r && r.eps !== undefined && r.eps !== null ? r.eps : '',
+          growthPct: r && r.growthPct !== undefined && r.growthPct !== null ? r.growthPct : '',
+        }));
+      }
+    }
+
+    if (!st.dailyRankings || typeof st.dailyRankings !== 'object') {
+      st.dailyRankings = defaultDailyRankings();
+    } else {
+      const dr = st.dailyRankings;
+      if (!(Number(dr.defaultTopN) >= 1)) dr.defaultTopN = 10;
+      if (!dr.records || typeof dr.records !== 'object') dr.records = {};
+      if (!dr.statsConfig || typeof dr.statsConfig !== 'object') {
+        dr.statsConfig = defaultDailyRankings().statsConfig;
+      } else {
+        const sc = dr.statsConfig;
+        if (!['calendar_days', 'recorded_days', 'custom_range'].includes(sc.mode)) {
+          sc.mode = 'calendar_days';
+        }
+        if (!(Number(sc.days) >= 1)) sc.days = 30;
+        if (typeof sc.startDate !== 'string') sc.startDate = '';
+        if (typeof sc.endDate !== 'string') sc.endDate = '';
+      }
+    }
+
+    return st;
+  }
+
   let state = loadState();
-  let currentView = 'detail'; // 'detail' | 'calc'
+  let activeAppTab = 'strategy'; // 'strategy' | 'pe' | 'ranking'
+  let currentView = 'detail'; // 'detail' | 'calc' (inside strategy tab)
   let searchQuery = '';
   let mobileSectionTab = 'grids'; // 'grids' | 'holdings'
   let mobileParamsOpen = false;
+  let expandedRankStocks = {};
+  let rankEditorDate = getLocalTodayIso();
+  let rankEditorTopN = state.dailyRankings.defaultTopN || 10;
+  let rankEditorItems = Array(rankEditorTopN).fill('');
 
   const qcState = {
     basePrice: 100,
@@ -174,13 +268,13 @@
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.stocks)) {
-          return parsed;
+          return normalizeState(parsed);
         }
       }
     } catch (_) {
       // ignore storage read errors
     }
-    return createSeedState();
+    return normalizeState(createSeedState());
   }
 
   function saveState(skipCloud) {
@@ -384,13 +478,13 @@
         return;
       }
 
-      state = data.state;
+      state = normalizeState(data.state);
       state.updatedAt = data.updatedAt || new Date().toISOString();
       if (!state.activeStockId && state.stocks[0]) state.activeStockId = state.stocks[0].id;
       cloudCfg.lastSyncedAt = state.updatedAt;
       saveCloudCfg();
       saveState(true);
-      currentView = 'detail';
+      loadRankingEditorForDate(rankEditorDate);
       renderAll();
       setCloudStatus('synced', '已同步', '已從雲端載入 ' + state.stocks.length + ' 檔標的（' + formatTimeShort(state.updatedAt) + '）。');
       showToast('☁️ 已從雲端同步最新資料');
@@ -546,8 +640,26 @@
   }
 
   function renderViewSwitch() {
-    document.getElementById('view-detail').hidden = currentView !== 'detail';
-    document.getElementById('view-calc').hidden = currentView !== 'calc';
+    const shell = document.getElementById('app-shell');
+    if (shell) shell.dataset.appTab = activeAppTab;
+
+    document.querySelectorAll('#primary-nav .primary-nav-btn').forEach((btn) => {
+      const active = btn.dataset.appTab === activeAppTab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+
+    const isStrategy = activeAppTab === 'strategy';
+    document.getElementById('view-detail').hidden = !(isStrategy && currentView === 'detail');
+    document.getElementById('view-calc').hidden = !(isStrategy && currentView === 'calc');
+    document.getElementById('view-pe').hidden = activeAppTab !== 'pe';
+    document.getElementById('view-ranking').hidden = activeAppTab !== 'ranking';
+
+    const quickCalcBtn = document.getElementById('btn-quick-calc');
+    if (quickCalcBtn) quickCalcBtn.hidden = !isStrategy;
+    const menuBtn = document.getElementById('btn-mobile-menu');
+    if (menuBtn) menuBtn.hidden = !isStrategy;
+    if (!isStrategy) closeMobileSidebar();
   }
 
   function renderKPIs(stock) {
@@ -918,11 +1030,324 @@
     renderQuickCalc();
   }
 
+  /* ---- 新分頁 1：成長性預估本益比 ---- */
+
+  function updatePeFormulaBanner() {
+    const pe = state.peEstimator;
+    const years = Number(pe.years) > 0 ? Number(pe.years) : 0;
+    const basePE = Number(pe.basePE) > 0 ? Number(pe.basePE) : 0;
+    const mos = Number(pe.mos) > 0 ? Number(pe.mos) : 0;
+    document.getElementById('pe-formula-banner').textContent =
+      '公式：預估本益比 = ' + (basePE || '—') + ' × (1 + 成長率%)^' + (years || '—') +
+      ' ｜ 安全邊際 PE = 預估本益比 × ' + (mos || '—') +
+      '（內部以完整精度計算，顯示取小數點後 2 位）';
+    const th = document.getElementById('pe-fixed-years-th');
+    if (th) th.textContent = (years || 'N') + '年複合倍數';
+
+    document.querySelectorAll('.pe-year-chips [data-pe-years]').forEach((chip) => {
+      chip.classList.toggle('active', Number(chip.dataset.peYears) === years);
+    });
+  }
+
+  function syncPeGlobalInputs() {
+    const pe = state.peEstimator;
+    document.getElementById('pe-years').value = pe.years;
+    document.getElementById('pe-base').value = pe.basePE;
+    document.getElementById('pe-mos').value = pe.mos;
+    document.getElementById('pe-quick-eps').value = pe.quickEps === null || pe.quickEps === undefined ? '' : pe.quickEps;
+    updatePeFormulaBanner();
+  }
+
+  function formatPeVal(val) {
+    return val !== null && Number.isFinite(val) ? C.formatNumber(val, 2) : '-';
+  }
+
+  function updatePeCustomRowCalc(tr, row) {
+    const pe = state.peEstimator;
+    const hasGrowth = row.growthPct !== '' && row.growthPct !== null && row.growthPct !== undefined;
+    const m = hasGrowth ? C.computePeMetrics(row.growthPct, pe.years, pe.basePE, pe.mos, row.eps) : { valid: false };
+    tr.querySelector('.pe-out-mult').textContent = m.valid ? C.formatNumber(m.compoundMult, 2) + '×' : '-';
+    tr.querySelector('.pe-out-est').textContent = m.valid ? formatPeVal(m.estPE) : '-';
+    tr.querySelector('.pe-out-mos').textContent = m.valid ? formatPeVal(m.mosPE) : '-';
+    tr.querySelector('.pe-out-fair').textContent = m.valid ? formatPeVal(m.fairPrice) : '-';
+    tr.querySelector('.pe-out-buy').textContent = m.valid ? formatPeVal(m.mosPrice) : '-';
+  }
+
+  function updateAllPeCustomCalcs() {
+    const pe = state.peEstimator;
+    const tbody = document.getElementById('pe-custom-tbody');
+    tbody.querySelectorAll('tr[data-pe-id]').forEach((tr) => {
+      const row = pe.customRows.find((r) => r.id === tr.dataset.peId);
+      if (row) updatePeCustomRowCalc(tr, row);
+    });
+  }
+
+  function renderPeCustomTable() {
+    const pe = state.peEstimator;
+    const tbody = document.getElementById('pe-custom-tbody');
+
+    if (!pe.customRows.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="holdings-empty">尚無自訂列，點擊右上角「＋ 新增欄位」開始試算</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = pe.customRows
+      .map((row) => {
+        const hasGrowth = row.growthPct !== '' && row.growthPct !== null && row.growthPct !== undefined;
+        const m = hasGrowth ? C.computePeMetrics(row.growthPct, pe.years, pe.basePE, pe.mos, row.eps) : { valid: false };
+        return (
+          '<tr data-pe-id="' + escapeHtml(row.id) + '">' +
+          '<td class="cell-pe-name" data-label="股名 / 備註"><input type="text" class="cell-input" data-pe-field="name" value="' + escapeHtml(row.name || '') + '" placeholder="股名或備註"></td>' +
+          '<td class="cell-pe-eps" data-label="目前 EPS"><input type="number" class="cell-input tabular" data-pe-field="eps" step="any" min="0" value="' + escapeHtml(row.eps) + '" placeholder="選填"></td>' +
+          '<td class="cell-pe-growth" data-label="成長率 %"><input type="number" class="cell-input tabular" data-pe-field="growthPct" step="any" value="' + escapeHtml(row.growthPct) + '" placeholder="例如 20"></td>' +
+          '<td class="tabular pe-out pe-out-mult" data-label="複合倍數">' + (m.valid ? C.formatNumber(m.compoundMult, 2) + '×' : '-') + '</td>' +
+          '<td class="tabular pe-out pe-out-est" data-label="預估 PE">' + (m.valid ? formatPeVal(m.estPE) : '-') + '</td>' +
+          '<td class="tabular pe-out pe-out-mos" data-label="安全邊際 PE">' + (m.valid ? formatPeVal(m.mosPE) : '-') + '</td>' +
+          '<td class="tabular pe-out pe-out-fair" data-label="合理目標價">' + (m.valid ? formatPeVal(m.fairPrice) : '-') + '</td>' +
+          '<td class="tabular pe-out pe-out-buy" data-label="安全買進價">' + (m.valid ? formatPeVal(m.mosPrice) : '-') + '</td>' +
+          '<td class="col-pe-del cell-pe-del"><button type="button" class="btn btn-danger-ghost btn-xs" data-action="pe-del-row" title="刪除此列">✕</button></td>' +
+          '</tr>'
+        );
+      })
+      .join('');
+  }
+
+  function renderPeFixedTable() {
+    const pe = state.peEstimator;
+    const quickEpsNum = pe.quickEps !== '' && pe.quickEps !== null && pe.quickEps !== undefined ? Number(pe.quickEps) : NaN;
+    const showEpsCols = Number.isFinite(quickEpsNum) && quickEpsNum > 0;
+
+    document.querySelectorAll('#pe-fixed-table .pe-eps-col').forEach((el) => {
+      el.hidden = !showEpsCols;
+    });
+
+    const rows = C.generateFixedPeTable(pe.years, pe.basePE, pe.mos, showEpsCols ? quickEpsNum : null);
+    document.getElementById('pe-fixed-tbody').innerHTML = rows
+      .map((r) => {
+        const epsTds = showEpsCols
+          ? '<td class="tabular pe-out-fair">' + (r.valid ? formatPeVal(r.fairPrice) : '-') + '</td>' +
+            '<td class="tabular pe-out-buy">' + (r.valid ? formatPeVal(r.mosPrice) : '-') + '</td>'
+          : '';
+        return (
+          '<tr>' +
+          '<td class="col-sticky-left tabular fw-bold">' + r.growthPct + '%</td>' +
+          '<td class="tabular">' + (r.valid ? C.formatNumber(r.compoundMult, 2) + '×' : '-') + '</td>' +
+          '<td class="tabular pe-out-est">' + (r.valid ? formatPeVal(r.estPE) : '-') + '</td>' +
+          '<td class="tabular pe-out-mos">' + (r.valid ? formatPeVal(r.mosPE) : '-') + '</td>' +
+          epsTds +
+          '</tr>'
+        );
+      })
+      .join('');
+  }
+
+  function renderPeTab() {
+    syncPeGlobalInputs();
+    renderPeCustomTable();
+    renderPeFixedTable();
+  }
+
+  /* ---- 新分頁 2：每日股票排名與區間積分榜 ---- */
+
+  function loadRankingEditorForDate(dateStr) {
+    rankEditorDate = dateStr || getLocalTodayIso();
+    const rec = state.dailyRankings.records[rankEditorDate];
+    if (rec && Array.isArray(rec.items)) {
+      rankEditorTopN = Math.max(1, Math.min(50, Math.floor(Number(rec.topN) || rec.items.length || state.dailyRankings.defaultTopN || 10)));
+      rankEditorItems = [];
+      for (let i = 0; i < rankEditorTopN; i++) {
+        rankEditorItems.push(rec.items[i] ? String(rec.items[i]) : '');
+      }
+    } else {
+      rankEditorTopN = Math.max(1, Math.min(50, Math.floor(Number(state.dailyRankings.defaultTopN) || 10)));
+      rankEditorItems = Array(rankEditorTopN).fill('');
+    }
+  }
+
+  function syncRankEditorHeaderUI() {
+    document.getElementById('rank-date').value = rankEditorDate;
+    document.getElementById('rank-top-n').value = rankEditorTopN;
+
+    const existing = state.dailyRankings.records[rankEditorDate];
+    const statusEl = document.getElementById('rank-date-status');
+    const delBtn = document.getElementById('btn-rank-delete-day');
+    if (existing) {
+      statusEl.textContent = '已記錄（' + existing.topN + ' 名）';
+      statusEl.className = 'badge badge-rank-saved';
+      delBtn.disabled = false;
+    } else {
+      statusEl.textContent = '尚未登錄';
+      statusEl.className = 'badge badge-muted';
+      delBtn.disabled = true;
+    }
+
+    document.querySelectorAll('[data-rank-topn]').forEach((chip) => {
+      chip.classList.toggle('active', Number(chip.dataset.rankTopn) === rankEditorTopN);
+    });
+  }
+
+  function renderRankInputsList() {
+    const container = document.getElementById('rank-inputs-list');
+    const rows = [];
+    for (let i = 0; i < rankEditorTopN; i++) {
+      const rank = i + 1;
+      const score = C.computeRankScore(rank, rankEditorTopN);
+      const val = rankEditorItems[i] || '';
+      const medalCls = rank === 1 ? ' is-gold' : rank === 2 ? ' is-silver' : rank === 3 ? ' is-bronze' : '';
+      rows.push(
+        '<div class="rank-input-row" data-rank-idx="' + i + '">' +
+          '<span class="rank-pos-badge tabular' + medalCls + '">#' + rank + '</span>' +
+          '<span class="rank-score-badge tabular">+' + score + '分</span>' +
+          '<input type="text" class="input rank-stock-input" list="ranking-stock-datalist" data-rank-idx="' + i + '" value="' + escapeHtml(val) + '" placeholder="輸入股票名稱或代號" autocomplete="off">' +
+          '<button type="button" class="icon-btn rank-clear-btn" data-action="rank-clear-slot" data-rank-idx="' + i + '" aria-label="清除此欄" title="清除">✕</button>' +
+        '</div>'
+      );
+    }
+    container.innerHTML = rows.join('');
+  }
+
+  function refreshRankingDatalist() {
+    const extra = state.stocks.map((s) => s.name);
+    const list = C.getAllKnownRankingStocks(state.dailyRankings.records, extra);
+    document.getElementById('ranking-stock-datalist').innerHTML = list
+      .map((name) => '<option value="' + escapeHtml(name) + '"></option>')
+      .join('');
+  }
+
+  function syncRankFilterUI() {
+    const sc = state.dailyRankings.statsConfig;
+    document.querySelectorAll('#rank-mode-toggle .seg-btn').forEach((btn) => {
+      const active = btn.dataset.rankMode === sc.mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+
+    const isCustom = sc.mode === 'custom_range';
+    document.getElementById('rank-days-controls').hidden = isCustom;
+    document.getElementById('rank-range-controls').hidden = !isCustom;
+    document.getElementById('rank-days-input').value = sc.days;
+    document.getElementById('rank-start-date').value = sc.startDate || '';
+    document.getElementById('rank-end-date').value = sc.endDate || '';
+
+    document.querySelectorAll('[data-rank-days]').forEach((chip) => {
+      chip.classList.toggle('active', Number(chip.dataset.rankDays) === Number(sc.days));
+    });
+  }
+
+  function renderRankLeaderboard() {
+    const sc = state.dailyRankings.statsConfig;
+    const res = C.computeRankingLeaderboard(state.dailyRankings.records, {
+      mode: sc.mode,
+      days: sc.days,
+      startDate: sc.startDate,
+      endDate: sc.endDate,
+      referenceDate: getLocalTodayIso(),
+    });
+
+    document.getElementById('rank-stats-summary').textContent =
+      res.rangeLabel + ' ｜ 共納入 ' + res.matchedDates.length + ' 個紀錄日、' + res.rows.length + ' 檔股票';
+
+    const tbody = document.getElementById('rank-leaderboard-tbody');
+    if (!res.rows.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="holdings-empty">此區間尚無排名紀錄，可在上方登錄今日或補登過去日期</td></tr>';
+      return;
+    }
+
+    const html = [];
+    res.rows.forEach((row, idx) => {
+      const pos = idx + 1;
+      const medal = pos === 1 ? '🥇' : pos === 2 ? '🥈' : pos === 3 ? '🥉' : String(pos);
+      const isOpen = Boolean(expandedRankStocks[row.stock]);
+      html.push(
+        '<tr class="rank-board-row' + (isOpen ? ' is-expanded' : '') + '" data-lb-stock="' + escapeHtml(row.stock) + '">' +
+          '<td class="col-rk-pos tabular">' + medal + '</td>' +
+          '<td class="col-sticky-left col-rk-stock"><span class="rank-stock-toggle">' + escapeHtml(row.stock) + ' <span class="expand-caret">' + (isOpen ? '▴' : '▾') + '</span></span></td>' +
+          '<td class="col-rk-num tabular rank-total-score">' + row.totalScore + '</td>' +
+          '<td class="col-rk-num tabular">' + row.appearances + ' 次</td>' +
+          '<td class="col-rk-num tabular">' + C.formatNumber(row.avgScore, 2) + '</td>' +
+          '<td class="col-rk-num tabular">第 ' + row.bestRank + ' 名</td>' +
+          '<td class="col-rk-date tabular">' + escapeHtml(row.lastDate) + '</td>' +
+        '</tr>'
+      );
+
+      if (isOpen) {
+        const chips = row.details
+          .map(
+            (d) =>
+              '<span class="rank-detail-chip tabular">' +
+              escapeHtml(d.date) + ' · 第 ' + d.rank + '/' + d.topN + ' 名 · <strong>+' + d.score + '分</strong>' +
+              '</span>'
+          )
+          .join('');
+        html.push(
+          '<tr class="rank-detail-row">' +
+            '<td colspan="7"><div class="rank-detail-box">' + chips + '</div></td>' +
+          '</tr>'
+        );
+      }
+    });
+    tbody.innerHTML = html.join('');
+  }
+
+  function renderRankHistory() {
+    const map = state.dailyRankings.records;
+    const dates = Object.keys(map).sort((a, b) => b.localeCompare(a));
+    document.getElementById('rank-history-count').textContent = dates.length + ' 天';
+
+    const listEl = document.getElementById('rank-history-list');
+    if (!dates.length) {
+      listEl.innerHTML = '<div class="holdings-empty" style="font-size:0.84rem;">目前尚無任何歷史紀錄</div>';
+      return;
+    }
+
+    listEl.innerHTML = dates
+      .map((date) => {
+        const rec = map[date];
+        const topN = rec.topN || (rec.items ? rec.items.length : 10);
+        const items = Array.isArray(rec.items) ? rec.items : [];
+        const preview = items
+          .map((x, i) => ({ name: C.normalizeStockToken(x), rank: i + 1 }))
+          .filter((x) => x.name)
+          .slice(0, 6)
+          .map((x) => '<span class="history-stock-pill tabular">#' + x.rank + ' ' + escapeHtml(x.name) + '</span>')
+          .join('');
+        const extraCount = items.filter((x) => C.normalizeStockToken(x)).length - 6;
+        return (
+          '<div class="rank-history-item">' +
+            '<div class="rank-history-item-head">' +
+              '<div class="rank-history-date-group">' +
+                '<strong class="tabular">' + escapeHtml(date) + '</strong>' +
+                '<span class="badge badge-muted tabular">Top ' + topN + '</span>' +
+              '</div>' +
+              '<button type="button" class="btn btn-outline btn-xs" data-action="rank-load-date" data-date="' + escapeHtml(date) + '">載入編輯</button>' +
+            '</div>' +
+            '<div class="rank-history-pills">' + preview + (extraCount > 0 ? '<span class="history-stock-pill muted">…另 ' + extraCount + ' 檔</span>' : '') + '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  function renderRankingTab() {
+    refreshRankingDatalist();
+    syncRankEditorHeaderUI();
+    renderRankInputsList();
+    syncRankFilterUI();
+    renderRankLeaderboard();
+    renderRankHistory();
+  }
+
   function renderAll() {
     renderViewSwitch();
     renderSidebar();
-    if (currentView === 'detail') renderDetail();
-    else renderQuickCalc();
+    if (activeAppTab === 'strategy') {
+      if (currentView === 'detail') renderDetail();
+      else renderQuickCalc();
+    } else if (activeAppTab === 'pe') {
+      renderPeTab();
+    } else if (activeAppTab === 'ranking') {
+      renderRankingTab();
+    }
   }
 
   /* ---- 匯出 / 匯入 ---- */
@@ -1598,8 +2023,312 @@
     bindQc('qc-up-mode', 'change', (el) => { qcState.up.mode = el.value; });
     bindQc('qc-up-step', 'input', (el) => { if (el.value !== '') qcState.up.customStep = Number(el.value); });
 
-    // Preset chips
-    document.querySelector('.preset-chips').addEventListener('click', (e) => {
+    // Primary 3-tab navigation
+    document.getElementById('primary-nav').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-app-tab]');
+      if (!btn) return;
+      const tab = btn.dataset.appTab;
+      if (tab === activeAppTab) return;
+      activeAppTab = tab;
+      closeMobileSidebar();
+      renderAll();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    });
+
+    // ---- PE Estimator Events ----
+    const onPeGlobalChange = () => {
+      saveState();
+      updatePeFormulaBanner();
+      updateAllPeCustomCalcs();
+      renderPeFixedTable();
+    };
+
+    document.getElementById('pe-years').addEventListener('input', (e) => {
+      if (e.target.value === '') return;
+      const n = Number(e.target.value);
+      if (Number.isFinite(n) && n > 0) {
+        state.peEstimator.years = n;
+        onPeGlobalChange();
+      }
+    });
+
+    document.getElementById('pe-base').addEventListener('input', (e) => {
+      if (e.target.value === '') return;
+      const n = Number(e.target.value);
+      if (Number.isFinite(n) && n > 0) {
+        state.peEstimator.basePE = n;
+        onPeGlobalChange();
+      }
+    });
+
+    document.getElementById('pe-mos').addEventListener('input', (e) => {
+      if (e.target.value === '') return;
+      const n = Number(e.target.value);
+      if (Number.isFinite(n) && n > 0) {
+        state.peEstimator.mos = n;
+        onPeGlobalChange();
+      }
+    });
+
+    document.querySelector('.pe-year-chips').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-pe-years]');
+      if (!chip) return;
+      const n = Number(chip.dataset.peYears);
+      state.peEstimator.years = n;
+      document.getElementById('pe-years').value = n;
+      onPeGlobalChange();
+    });
+
+    document.getElementById('btn-pe-add-row').addEventListener('click', () => {
+      const row = defaultPeCustomRow();
+      state.peEstimator.customRows.push(row);
+      saveState();
+      renderPeCustomTable();
+      const input = document.querySelector('#pe-custom-tbody tr[data-pe-id="' + row.id + '"] input[data-pe-field="name"]');
+      if (input) input.focus();
+    });
+
+    document.getElementById('pe-custom-tbody').addEventListener('input', (e) => {
+      const input = e.target.closest('input[data-pe-field]');
+      if (!input) return;
+      const tr = input.closest('tr[data-pe-id]');
+      if (!tr) return;
+      const row = state.peEstimator.customRows.find((r) => r.id === tr.dataset.peId);
+      if (!row) return;
+      const field = input.dataset.peField;
+      if (field === 'name') {
+        row.name = input.value;
+      } else {
+        row[field] = input.value === '' ? '' : Number(input.value);
+      }
+      saveState();
+      updatePeCustomRowCalc(tr, row);
+    });
+
+    document.getElementById('pe-custom-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="pe-del-row"]');
+      if (!btn) return;
+      const tr = btn.closest('tr[data-pe-id]');
+      if (!tr) return;
+      state.peEstimator.customRows = state.peEstimator.customRows.filter((r) => r.id !== tr.dataset.peId);
+      saveState();
+      renderPeCustomTable();
+    });
+
+    document.getElementById('pe-quick-eps').addEventListener('input', (e) => {
+      state.peEstimator.quickEps = e.target.value === '' ? '' : Number(e.target.value);
+      saveState();
+      renderPeFixedTable();
+    });
+
+    document.getElementById('btn-pe-clear-quick-eps').addEventListener('click', () => {
+      state.peEstimator.quickEps = '';
+      document.getElementById('pe-quick-eps').value = '';
+      saveState();
+      renderPeFixedTable();
+    });
+
+    // ---- Daily Ranking Events ----
+    document.getElementById('rank-date').addEventListener('change', (e) => {
+      if (!e.target.value) return;
+      loadRankingEditorForDate(e.target.value);
+      syncRankEditorHeaderUI();
+      renderRankInputsList();
+    });
+
+    document.getElementById('btn-rank-today').addEventListener('click', () => {
+      loadRankingEditorForDate(getLocalTodayIso());
+      syncRankEditorHeaderUI();
+      renderRankInputsList();
+    });
+
+    const applyRankTopN = (nextN) => {
+      const clamped = Math.max(1, Math.min(50, Math.floor(Number(nextN) || 10)));
+      const prev = rankEditorItems.slice();
+      rankEditorTopN = clamped;
+      rankEditorItems = [];
+      for (let i = 0; i < clamped; i++) {
+        rankEditorItems.push(prev[i] || '');
+      }
+      state.dailyRankings.defaultTopN = clamped;
+      syncRankEditorHeaderUI();
+      renderRankInputsList();
+    };
+
+    document.getElementById('rank-top-n').addEventListener('change', (e) => {
+      applyRankTopN(e.target.value);
+    });
+
+    document.querySelectorAll('[data-rank-topn]').forEach((chip) => {
+      chip.addEventListener('click', () => applyRankTopN(chip.dataset.rankTopn));
+    });
+
+    document.getElementById('rank-inputs-list').addEventListener('input', (e) => {
+      const inp = e.target.closest('input.rank-stock-input');
+      if (!inp) return;
+      const idx = Number(inp.dataset.rankIdx);
+      if (Number.isInteger(idx) && idx >= 0 && idx < rankEditorItems.length) {
+        rankEditorItems[idx] = inp.value;
+      }
+    });
+
+    document.getElementById('rank-inputs-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="rank-clear-slot"]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.rankIdx);
+      if (Number.isInteger(idx) && idx >= 0 && idx < rankEditorItems.length) {
+        rankEditorItems[idx] = '';
+        const inp = document.querySelector('#rank-inputs-list input[data-rank-idx="' + idx + '"]');
+        if (inp) {
+          inp.value = '';
+          inp.focus();
+        }
+      }
+    });
+
+    document.getElementById('btn-rank-batch-open').addEventListener('click', () => {
+      document.getElementById('rank-paste-text').value = '';
+      openModal('modal-rank-paste');
+      setTimeout(() => document.getElementById('rank-paste-text').focus(), 60);
+    });
+
+    document.getElementById('btn-rank-paste-apply').addEventListener('click', () => {
+      const raw = document.getElementById('rank-paste-text').value;
+      if (!raw.trim()) {
+        closeModal('modal-rank-paste');
+        return;
+      }
+      const lines = raw.includes('\n')
+        ? raw.split(/\r?\n/)
+        : raw.split(/[,，、\t]+/);
+      const tokens = lines
+        .map((line) => line.replace(/^\s*(?:#?\d+\s*[.、．)\]:：-]\s*)/, ''))
+        .map((line) => C.normalizeStockToken(line))
+        .filter(Boolean);
+
+      if (!tokens.length) {
+        showToast('沒有偵測到有效的股票名稱');
+        return;
+      }
+      for (let i = 0; i < rankEditorTopN; i++) {
+        rankEditorItems[i] = tokens[i] || '';
+      }
+      closeModal('modal-rank-paste');
+      renderRankInputsList();
+      const extra = tokens.length > rankEditorTopN ? '（超過 ' + rankEditorTopN + ' 名的項目已略過）' : '';
+      showToast('已填入 ' + Math.min(tokens.length, rankEditorTopN) + ' 檔股票' + extra);
+    });
+
+    document.getElementById('btn-rank-save').addEventListener('click', () => {
+      const dateStr = document.getElementById('rank-date').value || rankEditorDate;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        showToast('請選擇有效日期');
+        return;
+      }
+      const cleaned = [];
+      let nonEmptyCount = 0;
+      for (let i = 0; i < rankEditorTopN; i++) {
+        const token = C.normalizeStockToken(rankEditorItems[i]);
+        cleaned.push(token);
+        if (token) nonEmptyCount++;
+      }
+      if (nonEmptyCount === 0) {
+        showToast('請至少填入一檔股票再儲存');
+        return;
+      }
+      rankEditorDate = dateStr;
+      rankEditorItems = cleaned;
+      state.dailyRankings.defaultTopN = rankEditorTopN;
+      state.dailyRankings.records[dateStr] = {
+        date: dateStr,
+        topN: rankEditorTopN,
+        items: cleaned,
+        updatedAt: new Date().toISOString(),
+      };
+      saveState();
+      refreshRankingDatalist();
+      syncRankEditorHeaderUI();
+      renderRankInputsList();
+      renderRankLeaderboard();
+      renderRankHistory();
+      showToast('已儲存 ' + dateStr + ' 的排名（' + nonEmptyCount + ' 檔）');
+    });
+
+    document.getElementById('btn-rank-delete-day').addEventListener('click', () => {
+      if (!state.dailyRankings.records[rankEditorDate]) return;
+      if (!confirm('確定刪除 ' + rankEditorDate + ' 的排名紀錄嗎？')) return;
+      delete state.dailyRankings.records[rankEditorDate];
+      saveState();
+      loadRankingEditorForDate(rankEditorDate);
+      renderRankingTab();
+      showToast('已刪除 ' + rankEditorDate + ' 的紀錄');
+    });
+
+    document.getElementById('rank-mode-toggle').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rank-mode]');
+      if (!btn) return;
+      state.dailyRankings.statsConfig.mode = btn.dataset.rankMode;
+      saveState();
+      syncRankFilterUI();
+      renderRankLeaderboard();
+    });
+
+    document.querySelectorAll('[data-rank-days]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const n = Number(chip.dataset.rankDays);
+        state.dailyRankings.statsConfig.days = n;
+        saveState();
+        syncRankFilterUI();
+        renderRankLeaderboard();
+      });
+    });
+
+    document.getElementById('rank-days-input').addEventListener('input', (e) => {
+      const n = Math.floor(Number(e.target.value));
+      if (Number.isFinite(n) && n >= 1) {
+        state.dailyRankings.statsConfig.days = Math.min(3650, n);
+        saveState();
+        document.querySelectorAll('[data-rank-days]').forEach((chip) => {
+          chip.classList.toggle('active', Number(chip.dataset.rankDays) === state.dailyRankings.statsConfig.days);
+        });
+        renderRankLeaderboard();
+      }
+    });
+
+    document.getElementById('rank-start-date').addEventListener('change', (e) => {
+      state.dailyRankings.statsConfig.startDate = e.target.value;
+      saveState();
+      renderRankLeaderboard();
+    });
+
+    document.getElementById('rank-end-date').addEventListener('change', (e) => {
+      state.dailyRankings.statsConfig.endDate = e.target.value;
+      saveState();
+      renderRankLeaderboard();
+    });
+
+    document.getElementById('rank-leaderboard-tbody').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr.rank-board-row[data-lb-stock]');
+      if (!tr) return;
+      const stock = tr.dataset.lbStock;
+      if (expandedRankStocks[stock]) delete expandedRankStocks[stock];
+      else expandedRankStocks[stock] = true;
+      renderRankLeaderboard();
+    });
+
+    document.getElementById('rank-history-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="rank-load-date"]');
+      if (!btn) return;
+      const dateStr = btn.dataset.date;
+      loadRankingEditorForDate(dateStr);
+      syncRankEditorHeaderUI();
+      renderRankInputsList();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showToast('已載入 ' + dateStr + ' 的排名供檢視與編輯');
+    });
+
+    // Preset chips (Quick Calc)
+    document.querySelector('#view-calc .preset-chips').addEventListener('click', (e) => {
       const chip = e.target.closest('[data-preset]');
       if (!chip) return;
       const p = chip.dataset.preset;
@@ -1639,9 +2368,10 @@
           if (!parsed || !Array.isArray(parsed.stocks)) {
             throw new Error('格式錯誤');
           }
-          state = parsed;
+          state = normalizeState(parsed);
           if (!state.activeStockId && state.stocks[0]) state.activeStockId = state.stocks[0].id;
           saveState();
+          loadRankingEditorForDate(rankEditorDate);
           currentView = 'detail';
           closeModal('modal-io');
           renderAll();
@@ -1656,7 +2386,8 @@
 
     document.getElementById('btn-reset-data').addEventListener('click', () => {
       if (!confirm('確定要重設回預設範例資料嗎？現有資料將會被取代。')) return;
-      state = createSeedState();
+      state = normalizeState(createSeedState());
+      loadRankingEditorForDate(getLocalTodayIso());
       currentView = 'detail';
       saveState();
       closeModal('modal-io');
@@ -1670,6 +2401,7 @@
         closeModal('modal-add-stock');
         closeModal('modal-io');
         closeModal('modal-cloud');
+        closeModal('modal-rank-paste');
         closeMobileSidebar();
       }
     });
@@ -1691,6 +2423,7 @@
 
   function init() {
     normalizeUrlPath();
+    loadRankingEditorForDate(getLocalTodayIso());
     initTheme();
     bindEvents();
     renderAll();

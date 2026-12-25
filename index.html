@@ -50,7 +50,23 @@
 
   <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
 
-  <div class="app-shell">
+  <!-- 主功能三分頁導覽（電腦置頂 / 手機置底） -->
+  <nav id="primary-nav" class="primary-nav" role="tablist" aria-label="主功能分頁">
+    <button type="button" class="primary-nav-btn active" data-app-tab="strategy" role="tab" aria-selected="true">
+      <span class="nav-ico" aria-hidden="true">📊</span>
+      <span class="nav-label">持股策略</span>
+    </button>
+    <button type="button" class="primary-nav-btn" data-app-tab="pe" role="tab" aria-selected="false">
+      <span class="nav-ico" aria-hidden="true">📈</span>
+      <span class="nav-label">預估本益比</span>
+    </button>
+    <button type="button" class="primary-nav-btn" data-app-tab="ranking" role="tab" aria-selected="false">
+      <span class="nav-ico" aria-hidden="true">🏆</span>
+      <span class="nav-label">每日排名積分</span>
+    </button>
+  </nav>
+
+  <div id="app-shell" class="app-shell" data-app-tab="strategy">
     <!-- 左側標的清單 -->
     <aside id="sidebar" class="sidebar" aria-label="持股標的清單">
       <div class="portfolio-summary">
@@ -472,6 +488,234 @@
           </div>
         </div>
       </section>
+
+      <!-- 新分頁 1：成長性預估本益比 -->
+      <section id="view-pe" class="view" hidden>
+        <!-- 全域參數設定區 -->
+        <div class="card panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">📈 成長性預估本益比</h2>
+              <p class="panel-desc">內部以未四捨五入完整精確值連乘計算，畫面顯示取小數點後 2 位，設定與自訂列會自動同步至雲端</p>
+            </div>
+          </div>
+
+          <div class="pe-global-grid">
+            <label class="field">
+              <span class="field-label">複合成長年數 (N)</span>
+              <input type="number" id="pe-years" class="input tabular" step="any" min="0.1" value="3" placeholder="3">
+            </label>
+            <label class="field">
+              <span class="field-label">基礎本益比 (Base PE)</span>
+              <input type="number" id="pe-base" class="input tabular" step="any" min="0.1" value="10" placeholder="10">
+            </label>
+            <label class="field">
+              <span class="field-label">安全邊際 (MOS)</span>
+              <input type="number" id="pe-mos" class="input tabular" step="0.01" min="0.01" value="0.85" placeholder="0.85">
+            </label>
+          </div>
+
+          <div class="preset-chips pe-year-chips" aria-label="快速選擇複合成長年數">
+            <span class="preset-label">快捷年數：</span>
+            <button type="button" class="chip" data-pe-years="2">2年</button>
+            <button type="button" class="chip" data-pe-years="3">3年</button>
+            <button type="button" class="chip" data-pe-years="4">4年</button>
+            <button type="button" class="chip" data-pe-years="5">5年</button>
+            <button type="button" class="chip" data-pe-years="7">7年</button>
+            <button type="button" class="chip" data-pe-years="10">10年</button>
+          </div>
+
+          <div id="pe-formula-banner" class="pe-formula-banner tabular">
+            公式：預估本益比 = 10 × (1 + 成長率%)³ ｜ 安全邊際 PE = 預估 PE × 0.85
+          </div>
+        </div>
+
+        <!-- 區塊 A：自訂成長性與目標價試算區 -->
+        <section class="card panel" aria-labelledby="pe-custom-heading">
+          <div class="panel-header">
+            <div>
+              <h2 id="pe-custom-heading" class="panel-title">自訂成長性與目標價試算</h2>
+              <p class="panel-desc">填入股名、目前 EPS（選填）與預估成長率 %，即時算出預估本益比與目標買進價</p>
+            </div>
+            <div class="panel-header-actions">
+              <button type="button" id="btn-pe-add-row" class="btn btn-primary btn-sm">＋ 新增欄位</button>
+            </div>
+          </div>
+
+          <div class="table-wrap pe-custom-wrap">
+            <table id="pe-custom-table" class="data-table pe-custom-table">
+              <thead>
+                <tr>
+                  <th class="col-pe-name">股名 / 備註</th>
+                  <th class="col-pe-num">目前 EPS</th>
+                  <th class="col-pe-num">成長率 %</th>
+                  <th class="col-pe-out">複合倍數</th>
+                  <th class="col-pe-out th-pe-est">預估本益比</th>
+                  <th class="col-pe-out th-pe-mos">安全邊際 PE</th>
+                  <th class="col-pe-out th-pe-fair">合理目標價</th>
+                  <th class="col-pe-out th-pe-buy">安全邊際買進價</th>
+                  <th class="col-pe-del">刪除</th>
+                </tr>
+              </thead>
+              <tbody id="pe-custom-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 區塊 B：固定級距對照表 (5% ~ 100%) -->
+        <section class="card panel" aria-labelledby="pe-fixed-heading">
+          <div class="panel-header">
+            <div>
+              <h2 id="pe-fixed-heading" class="panel-title">固定級距對照表（5% ～ 100%）</h2>
+              <p class="panel-desc">每 5% 一階共 20 列，填入右側「快速試算 EPS」即可同時展開合理目標價與安全邊際買進價</p>
+            </div>
+            <div class="panel-header-actions pe-quick-eps-bar">
+              <label class="inline-field">
+                <span>快速試算 EPS（選填）</span>
+                <input type="number" id="pe-quick-eps" class="input input-sm tabular price-input-sm" step="any" min="0" placeholder="例如：12.5">
+              </label>
+              <button type="button" id="btn-pe-clear-quick-eps" class="btn btn-outline btn-sm">清空</button>
+            </div>
+          </div>
+
+          <div class="table-wrap table-wrap-sticky">
+            <table id="pe-fixed-table" class="data-table pe-fixed-table">
+              <thead>
+                <tr>
+                  <th class="col-sticky-left">獲利成長率</th>
+                  <th id="pe-fixed-years-th">3年複合倍數</th>
+                  <th class="th-pe-est">預估本益比</th>
+                  <th class="th-pe-mos">安全邊際 PE</th>
+                  <th class="pe-eps-col th-pe-fair" hidden>合理目標價</th>
+                  <th class="pe-eps-col th-pe-buy" hidden>安全邊際買進價</th>
+                </tr>
+              </thead>
+              <tbody id="pe-fixed-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- 新分頁 2：每日股票排名與區間積分榜 -->
+      <section id="view-ranking" class="view" hidden>
+        <datalist id="ranking-stock-datalist"></datalist>
+
+        <!-- 1. 每日排名登錄區 -->
+        <section class="card panel" aria-labelledby="rank-entry-heading">
+          <div class="panel-header">
+            <div>
+              <h2 id="rank-entry-heading" class="panel-title">🏆 每日排名登錄</h2>
+              <p class="panel-desc">反向計分：第 r 名得分 = N - r + 1（例如 10 名時第 1 名 10 分、第 10 名 1 分）</p>
+            </div>
+            <div class="panel-header-actions">
+              <button type="button" id="btn-rank-batch-open" class="btn btn-outline btn-sm">📋 快速貼上清單</button>
+            </div>
+          </div>
+
+          <div class="rank-controls-bar">
+            <label class="field rank-date-field">
+              <span class="field-label">日期</span>
+              <div class="rank-date-row">
+                <input type="date" id="rank-date" class="input tabular">
+                <button type="button" id="btn-rank-today" class="btn btn-outline btn-sm">今天</button>
+              </div>
+            </label>
+
+            <label class="field rank-topn-field">
+              <span class="field-label">當日名額 (Top N)</span>
+              <div class="rank-topn-row">
+                <input type="number" id="rank-top-n" class="input tabular" min="1" max="50" step="1" value="10">
+                <button type="button" class="chip" data-rank-topn="5">5名</button>
+                <button type="button" class="chip" data-rank-topn="10">10名</button>
+              </div>
+            </label>
+
+            <div class="rank-status-wrap">
+              <span id="rank-date-status" class="badge badge-muted">新紀錄</span>
+            </div>
+          </div>
+
+          <div id="rank-inputs-list" class="rank-inputs-list"></div>
+
+          <div class="rank-entry-actions">
+            <button type="button" id="btn-rank-save" class="btn btn-primary">💾 儲存當日排名</button>
+            <button type="button" id="btn-rank-delete-day" class="btn btn-danger-ghost btn-sm" disabled>刪除該日紀錄</button>
+          </div>
+        </section>
+
+        <!-- 2. 區間總分排行榜 -->
+        <section class="card panel" aria-labelledby="rank-board-heading">
+          <div class="panel-header">
+            <div>
+              <h2 id="rank-board-heading" class="panel-title">區間總分排行榜</h2>
+              <p class="panel-desc">點擊任一檔股票可展開查看該區間內每一筆上榜日期、名次與得分</p>
+            </div>
+          </div>
+
+          <div class="rank-filter-panel">
+            <div id="rank-mode-toggle" class="segmented rank-mode-seg" role="tablist" aria-label="統計區間基準">
+              <button type="button" class="seg-btn active" data-rank-mode="calendar_days" role="tab" aria-selected="true">近 N 日曆天</button>
+              <button type="button" class="seg-btn" data-rank-mode="recorded_days" role="tab" aria-selected="false">近 N 紀錄日</button>
+              <button type="button" class="seg-btn" data-rank-mode="custom_range" role="tab" aria-selected="false">自訂起訖</button>
+            </div>
+
+            <div id="rank-days-controls" class="rank-days-row">
+              <div class="preset-chips">
+                <button type="button" class="chip" data-rank-days="7">7天</button>
+                <button type="button" class="chip" data-rank-days="14">14天</button>
+                <button type="button" class="chip active" data-rank-days="30">30天</button>
+                <button type="button" class="chip" data-rank-days="60">60天</button>
+              </div>
+              <label class="inline-field">
+                <span>自訂天數</span>
+                <input type="number" id="rank-days-input" class="input input-sm tabular rank-days-num" min="1" max="3650" step="1" value="30">
+              </label>
+            </div>
+
+            <div id="rank-range-controls" class="rank-range-row" hidden>
+              <label class="inline-field">
+                <span>開始</span>
+                <input type="date" id="rank-start-date" class="input input-sm tabular">
+              </label>
+              <span class="range-tilde">～</span>
+              <label class="inline-field">
+                <span>結束</span>
+                <input type="date" id="rank-end-date" class="input input-sm tabular">
+              </label>
+            </div>
+
+            <div id="rank-stats-summary" class="rank-stats-summary tabular"></div>
+          </div>
+
+          <div class="table-wrap table-wrap-sticky">
+            <table id="rank-leaderboard-table" class="data-table rank-board-table">
+              <thead>
+                <tr>
+                  <th class="col-rk-pos">排名</th>
+                  <th class="col-sticky-left col-rk-stock">股票</th>
+                  <th class="col-rk-num">區間總分</th>
+                  <th class="col-rk-num">入榜次數</th>
+                  <th class="col-rk-num">平均得分</th>
+                  <th class="col-rk-num">最佳名次</th>
+                  <th class="col-rk-date">最後上榜日</th>
+                </tr>
+              </thead>
+              <tbody id="rank-leaderboard-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 3. 歷史每日紀錄檢視 -->
+        <section class="card panel" aria-label="歷史每日紀錄">
+          <details id="rank-history-details" class="rank-history-details">
+            <summary class="rank-history-summary">
+              <span>📅 已記錄日期清單</span>
+              <span id="rank-history-count" class="badge badge-muted tabular">0 天</span>
+            </summary>
+            <div id="rank-history-list" class="rank-history-list"></div>
+          </details>
+        </section>
+      </section>
     </main>
   </div>
 
@@ -617,8 +861,26 @@
             <li>將專案中的 <code>gas/Code.gs</code> 內容完整貼入編輯器並儲存；上方函數選單選 <code>setupSheets</code> 按「執行」完成初始化。</li>
             <li>點右上角「部署 → 新增部署作業 → 類型：網頁應用程式」：執行身分選「<strong>我</strong>」、誰可以存取選「<strong>所有人</strong>」，複製產生的 <code>.../exec</code> 網址貼到上方即可。</li>
           </ol>
-          <p class="cloud-guide-note">提示：每次同步都會同時寫入 <code>00_完整狀態JSON</code>（還原用）、<code>01_庫存總覽</code> 與 <code>02_策略網格</code>（方便直接用試算表查看）。</p>
+          <p class="cloud-guide-note">提示：每次同步都會同時寫入 <code>00_完整狀態JSON</code>（完整還原用），以及 <code>01_庫存總覽</code>、<code>02_策略網格</code>、<code>PE_Custom</code>、<code>Daily_Rankings</code>（升級時僅補缺工作表，絕不覆蓋既有庫存）。</p>
         </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- 批次貼上每日排名清單 Modal -->
+  <div id="modal-rank-paste" class="modal-backdrop" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-rank-paste-title">
+      <div class="modal-header">
+        <h3 id="modal-rank-paste-title">📋 快速貼上排名清單</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-rank-paste" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="panel-desc">每行一檔股票（也可貼上帶有 <code>1.</code>、<code>2、</code> 序號的清單，或單行逗號分隔），系統會自動清除前後空白並依序填入第 1～N 名。</p>
+        <textarea id="rank-paste-text" class="textarea" rows="8" placeholder="例如：&#10;1. 台積電 2330&#10;2. 聯發科 2454&#10;3. 鴻海 2317"></textarea>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-rank-paste">取消</button>
+          <button type="button" id="btn-rank-paste-apply" class="btn btn-primary">套用至第 1～N 名</button>
+        </div>
       </div>
     </div>
   </div>

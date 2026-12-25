@@ -144,4 +144,90 @@ assert.strictEqual(
   '×1.1 → ×1.2 → ×1.3'
 );
 
-console.log('ALL 11 TEST SUITES PASSED');
+// 12. 預估本益比 (對照使用者試算表：N=4, Base PE=10, MOS=0.85)
+const pe4_5 = C.computePeMetrics(5, 4, 10, 0.85, null);
+assert.strictEqual(pe4_5.valid, true);
+approxEqual(pe4_5.estPE, 12.1550625, 1e-9, 'PE N=4 g=5% estPE');
+approxEqual(pe4_5.mosPE, 10.331803125, 1e-9, 'PE N=4 g=5% mosPE');
+assert.strictEqual(pe4_5.fairPrice, null);
+assert.strictEqual(pe4_5.mosPrice, null);
+
+const pe4_10 = C.computePeMetrics(10, 4, 10, 0.85, null);
+approxEqual(pe4_10.estPE, 14.641, 1e-9, 'PE N=4 g=10% estPE');
+approxEqual(pe4_10.mosPE, 12.44485, 1e-9, 'PE N=4 g=10% mosPE');
+
+const pe4_50 = C.computePeMetrics(50, 4, 10, 0.85, null);
+approxEqual(pe4_50.estPE, 50.625, 1e-9, 'PE N=4 g=50% estPE');
+approxEqual(pe4_50.mosPE, 43.03125, 1e-9, 'PE N=4 g=50% mosPE');
+
+const pe4_100 = C.computePeMetrics(100, 4, 10, 0.85, 12.5);
+approxEqual(pe4_100.compoundMult, 16, 1e-9, 'PE N=4 g=100% mult');
+approxEqual(pe4_100.estPE, 160, 1e-9, 'PE N=4 g=100% estPE');
+approxEqual(pe4_100.mosPE, 136, 1e-9, 'PE N=4 g=100% mosPE');
+approxEqual(pe4_100.fairPrice, 2000, 1e-9, 'PE N=4 g=100% fairPrice');
+approxEqual(pe4_100.mosPrice, 1700, 1e-9, 'PE N=4 g=100% mosPrice');
+
+// 13. 預估本益比 (預設 N=3, Base PE=10, MOS=0.85, EPS=10) & 20 列固定級距表
+const fixedTable = C.generateFixedPeTable(3, 10, 0.85, 10);
+assert.strictEqual(fixedTable.length, 20);
+assert.strictEqual(fixedTable[0].growthPct, 5);
+assert.strictEqual(fixedTable[19].growthPct, 100);
+approxEqual(fixedTable[3].compoundMult, Math.pow(1.2, 3), 1e-12, 'Fixed table 20% N=3 mult');
+approxEqual(fixedTable[3].estPE, 10 * Math.pow(1.2, 3), 1e-12, 'Fixed table 20% N=3 estPE');
+approxEqual(fixedTable[3].mosPE, 10 * Math.pow(1.2, 3) * 0.85, 1e-12, 'Fixed table 20% N=3 mosPE');
+approxEqual(fixedTable[3].fairPrice, 100 * Math.pow(1.2, 3), 1e-9, 'Fixed table 20% N=3 fairPrice');
+approxEqual(fixedTable[3].mosPrice, 100 * Math.pow(1.2, 3) * 0.85, 1e-9, 'Fixed table 20% N=3 mosPrice');
+
+// 無效輸入檢查
+assert.strictEqual(C.computePeMetrics('', 3, 10, 0.85, null).valid, false);
+assert.strictEqual(C.computePeMetrics(-100, 3, 10, 0.85, null).valid, false);
+
+// 14. 每日排名反向計分、名稱標準化與日期計算
+assert.strictEqual(C.computeRankScore(1, 10), 10);
+assert.strictEqual(C.computeRankScore(10, 10), 1);
+assert.strictEqual(C.computeRankScore(1, 5), 5);
+assert.strictEqual(C.computeRankScore(5, 5), 1);
+assert.strictEqual(C.computeRankScore(11, 10), 0);
+assert.strictEqual(C.normalizeStockToken('  台積電   2330  '), '台積電 2330');
+assert.strictEqual(C.shiftIsoDate('2026-01-01', -1), '2025-12-31');
+assert.strictEqual(C.shiftIsoDate('2026-12-25', -29), '2026-11-26');
+
+// 15. 區間總分排行榜（3 種模式 + 同分排序 + 明細）
+const sampleRecords = {
+  '2026-12-25': { date: '2026-12-25', topN: 5, items: ['StockA', 'StockB', '  StockC  ', '', ''] },
+  '2026-12-24': { date: '2026-12-24', topN: 10, items: ['StockB', 'StockA'] },
+  '2026-12-10': { date: '2026-12-10', topN: 5, items: ['StockC', 'StockD'] },
+  '2026-11-01': { date: '2026-11-01', topN: 10, items: ['StockZ'] },
+};
+
+const lbCal = C.computeRankingLeaderboard(sampleRecords, {
+  mode: 'calendar_days',
+  days: 30,
+  referenceDate: '2026-12-25',
+});
+assert.deepStrictEqual(lbCal.matchedDates, ['2026-12-25', '2026-12-24', '2026-12-10']);
+assert.strictEqual(lbCal.rows[0].stock, 'StockA'); // 5 + 9 = 14 (tie -> alphabetical)
+assert.strictEqual(lbCal.rows[0].totalScore, 14);
+assert.strictEqual(lbCal.rows[0].appearances, 2);
+assert.strictEqual(lbCal.rows[0].bestRank, 1);
+assert.strictEqual(lbCal.rows[1].stock, 'StockB'); // 4 + 10 = 14
+assert.strictEqual(lbCal.rows[2].stock, 'StockC'); // 3 + 5 = 8
+assert.strictEqual(lbCal.rows[2].details.length, 2);
+
+const lbRec = C.computeRankingLeaderboard(sampleRecords, {
+  mode: 'recorded_days',
+  days: 2,
+});
+assert.deepStrictEqual(lbRec.matchedDates, ['2026-12-25', '2026-12-24']);
+
+const lbCustom = C.computeRankingLeaderboard(sampleRecords, {
+  mode: 'custom_range',
+  startDate: '2026-11-01',
+  endDate: '2026-12-10',
+});
+assert.deepStrictEqual(lbCustom.matchedDates, ['2026-12-10', '2026-11-01']);
+
+const known = C.getAllKnownRankingStocks(sampleRecords);
+assert.ok(known.includes('StockC') && known.includes('StockZ'));
+
+console.log('ALL 15 TEST SUITES PASSED');

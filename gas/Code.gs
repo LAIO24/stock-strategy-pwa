@@ -26,12 +26,16 @@ const SHEETS = {
   STATE: '00_完整狀態JSON',
   HOLDINGS: '01_庫存總覽',
   GRIDS: '02_策略網格',
+  PE_CUSTOM: 'PE_Custom',
+  DAILY_RANKINGS: 'Daily_Rankings',
 };
 
 const HEADERS = {
   [SHEETS.STATE]: ['區塊', '更新時間', '內容JSON'],
   [SHEETS.HOLDINGS]: ['標的名稱', '單位', '數量', '成交價', '備註', '加權均價', '總投入成本', '目前市價', '更新時間'],
   [SHEETS.GRIDS]: ['標的名稱', '網格標籤', '基準價', '階數', '下跌模式', '下跌係數', '買進價', '上漲模式', '上漲係數', '賣出價', '建議數量', '更新時間'],
+  [SHEETS.PE_CUSTOM]: ['類型', '股名/備註', '目前EPS', '成長率%', '年數N', '基礎PE', '安全邊際', '複合倍數', '預估本益比', '安全邊際PE', '合理目標價', '安全邊際買進價', '更新時間'],
+  [SHEETS.DAILY_RANKINGS]: ['日期', '當日名額N', '名次', '股票', '得分', '更新時間'],
 };
 
 /**
@@ -166,6 +170,67 @@ function writeMirrorSheets_(ss, state, updatedAt) {
     });
   });
   replaceSheetData_(gSheet, HEADERS[SHEETS.GRIDS], gRows);
+
+  // PE_Custom (預估本益比自訂與全域預設參數)
+  const peSheet = ensureSheet_(ss, SHEETS.PE_CUSTOM, HEADERS[SHEETS.PE_CUSTOM]);
+  const pe = state.peEstimator && typeof state.peEstimator === 'object' ? state.peEstimator : null;
+  const peRows = [];
+  if (pe) {
+    const years = Number(pe.years) > 0 ? Number(pe.years) : 3;
+    const basePE = Number(pe.basePE) > 0 ? Number(pe.basePE) : 10;
+    const mos = Number(pe.mos) > 0 ? Number(pe.mos) : 0.85;
+    peRows.push(['全域預設參數', '預設設定', '', '', years, basePE, mos, '', '', '', '', '', updatedAt]);
+    const customList = Array.isArray(pe.customRows) ? pe.customRows : [];
+    customList.forEach((row) => {
+      if (!row) return;
+      const gPct = row.growthPct === '' || row.growthPct === null || row.growthPct === undefined ? NaN : Number(row.growthPct);
+      const eps = row.eps === '' || row.eps === null || row.eps === undefined ? NaN : Number(row.eps);
+      const valid = Number.isFinite(gPct) && (1 + gPct / 100) > 0;
+      const mult = valid ? Math.pow(1 + gPct / 100, years) : '';
+      const estPE = valid ? basePE * mult : '';
+      const mosPE = valid ? estPE * mos : '';
+      const hasEps = Number.isFinite(eps) && eps > 0;
+      const fairPrice = valid && hasEps ? Number((eps * estPE).toFixed(2)) : '';
+      const mosPrice = valid && hasEps ? Number((eps * mosPE).toFixed(2)) : '';
+      peRows.push([
+        '自訂試算列',
+        row.name || '',
+        hasEps ? eps : '',
+        Number.isFinite(gPct) ? gPct : '',
+        years,
+        basePE,
+        mos,
+        valid ? Number(mult.toFixed(4)) : '',
+        valid ? Number(estPE.toFixed(2)) : '',
+        valid ? Number(mosPE.toFixed(2)) : '',
+        fairPrice,
+        mosPrice,
+        updatedAt,
+      ]);
+    });
+  }
+  replaceSheetData_(peSheet, HEADERS[SHEETS.PE_CUSTOM], peRows);
+
+  // Daily_Rankings (每日股票排名與分數)
+  const rSheet = ensureSheet_(ss, SHEETS.DAILY_RANKINGS, HEADERS[SHEETS.DAILY_RANKINGS]);
+  const dr = state.dailyRankings && typeof state.dailyRankings === 'object' ? state.dailyRankings : null;
+  const rRows = [];
+  if (dr && dr.records && typeof dr.records === 'object') {
+    const dates = Object.keys(dr.records).sort((a, b) => b.localeCompare(a));
+    dates.forEach((date) => {
+      const rec = dr.records[date];
+      if (!rec || !Array.isArray(rec.items)) return;
+      const topN = Math.max(1, Math.floor(Number(rec.topN) || rec.items.length || 10));
+      for (let i = 0; i < Math.min(topN, rec.items.length); i++) {
+        const stock = String(rec.items[i] || '').trim().replace(/\s+/g, ' ');
+        if (!stock) continue;
+        const rank = i + 1;
+        const score = topN - rank + 1;
+        rRows.push([date, topN, rank, stock, score, rec.updatedAt || updatedAt]);
+      }
+    });
+  }
+  replaceSheetData_(rSheet, HEADERS[SHEETS.DAILY_RANKINGS], rRows);
 }
 
 function replaceSheetData_(sheet, headers, rows) {
@@ -225,12 +290,21 @@ function doGet(e) {
     const data = readStateFromSheet_(ss);
 
     if (action === 'ping') {
+      const st = data.state || {};
+      const peRowCount = st.peEstimator && Array.isArray(st.peEstimator.customRows)
+        ? st.peEstimator.customRows.length
+        : 0;
+      const rankingDayCount = st.dailyRankings && st.dailyRankings.records && typeof st.dailyRankings.records === 'object'
+        ? Object.keys(st.dailyRankings.records).length
+        : 0;
       return jsonResponse_({
         ok: true,
         app: 'stock-strategy-pwa',
         hasData: data.hasData,
         updatedAt: data.updatedAt,
-        stockCount: data.state && Array.isArray(data.state.stocks) ? data.state.stocks.length : 0,
+        stockCount: Array.isArray(st.stocks) ? st.stocks.length : 0,
+        peRowCount,
+        rankingDayCount,
       });
     }
 

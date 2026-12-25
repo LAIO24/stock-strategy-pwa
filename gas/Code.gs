@@ -21,6 +21,9 @@
 const SYNC_SECRET = '';
 
 const CHUNK_SIZE = 45000;
+const STOCK_MAP_CACHE_PREFIX = 'tw_stock_map_v1_';
+const STOCK_MAP_CACHE_TTL = 21600; // 6 hours
+const STOCK_MAP_CHUNK_SIZE = 80000; // safe under CacheService 100 KB per-key limit
 
 const SHEETS = {
   STATE: '00_完整狀態JSON',
@@ -208,6 +211,45 @@ function writeMirrorSheets_(ss, state, updatedAt) {
         updatedAt,
       ]);
     });
+    const multiList = Array.isArray(pe.multiYearRows) ? pe.multiYearRows : [];
+    multiList.forEach((row) => {
+      if (!row) return;
+      const rawRates = Array.isArray(row.rates) ? row.rates : [];
+      const validRates = [];
+      rawRates.forEach((v) => {
+        if (v === '' || v === null || v === undefined) return;
+        const gPct = Number(v);
+        if (Number.isFinite(gPct) && (1 + gPct / 100) > 0) validRates.push(gPct);
+      });
+      const validYears = validRates.length;
+      const valid = validYears > 0;
+      let mult = 1;
+      if (valid) {
+        validRates.forEach((g) => { mult *= (1 + g / 100); });
+      }
+      const eps = row.eps === '' || row.eps === null || row.eps === undefined ? NaN : Number(row.eps);
+      const estPE = valid ? basePE * mult : '';
+      const mosPE = valid ? estPE * mos : '';
+      const hasEps = Number.isFinite(eps) && eps > 0;
+      const fairPrice = valid && hasEps ? Number((eps * estPE).toFixed(2)) : '';
+      const mosPrice = valid && hasEps ? Number((eps * mosPE).toFixed(2)) : '';
+      const rateSummary = rawRates.map((v) => (v === '' || v === null || v === undefined ? '-' : v + '%')).join(' / ');
+      peRows.push([
+        '多年度試算',
+        row.name || '',
+        hasEps ? eps : '',
+        rateSummary,
+        valid ? validYears : '',
+        basePE,
+        mos,
+        valid ? Number(mult.toFixed(4)) : '',
+        valid ? Number(estPE.toFixed(2)) : '',
+        valid ? Number(mosPE.toFixed(2)) : '',
+        fairPrice,
+        mosPrice,
+        updatedAt,
+      ]);
+    });
   }
   replaceSheetData_(peSheet, HEADERS[SHEETS.PE_CUSTOM], peRows);
 
@@ -275,9 +317,129 @@ function modeLabel_(mode) {
 }
 
 /**
+ * 判斷是否保留此台股代號（4 碼一般股，或 00 開頭 4～6 碼 ETF，過濾權證等）
+ */
+function isValidTwStockCode_(code) {
+  const c = String(code || '').trim().toUpperCase();
+  return /^[1-9]\d{3}$/.test(c) || /^00\d{2,4}[A-Z]?$/.test(c);
+}
+
+function getTwStockMap_(forceRefresh) {
+  const cache = CacheService.getScriptCache();
+  if (!forceRefresh) {
+    try {
+      const metaRaw = cache.get(STOCK_MAP_CACHE_PREFIX + 'meta');
+      if (metaRaw) {
+        const meta = JSON.parse(metaRaw);
+        const parts = [];
+        let ok = true;
+        for (let i = 0; i < meta.chunks; i++) {
+          const piece = cache.get(STOCK_MAP_CACHE_PREFIX + i);
+          if (!piece) { ok = false; break; }
+          parts.push(piece);
+        }
+        if (ok && parts.length > 0) {
+          const map = JSON.parse(parts.join(''));
+          return {
+            ok: true,
+            cached: true,
+            updatedAt: meta.updatedAt,
+            count: meta.count,
+            map,
+          };
+        }
+      }
+    } catch (_) {}
+  }
+
+  const map = {};
+  const fetchOpts = { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } };
+
+  // 1. 證交所（優先 RWD 接口，失敗則改用 OpenAPI）
+  let twseLoaded = false;
+  try {
+    const res = UrlFetchApp.fetch('https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=json', fetchOpts);
+    if (res.getResponseCode() === 200) {
+      const json = JSON.parse(res.getContentText('UTF-8'));
+      if (json && Array.isArray(json.data)) {
+        json.data.forEach((row) => {
+          const code = String(row[0] || '').trim().toUpperCase();
+          const name = String(row[1] || '').trim();
+          if (isValidTwStockCode_(code) && name) {
+            map[code] = name;
+          }
+        });
+        twseLoaded = Object.keys(map).length > 0;
+      }
+    }
+  } catch (_) {}
+
+  if (!twseLoaded) {
+    try {
+      const res = UrlFetchApp.fetch('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL', fetchOpts);
+      if (res.getResponseCode() === 200) {
+        const arr = JSON.parse(res.getContentText('UTF-8'));
+        if (Array.isArray(arr)) {
+          arr.forEach((item) => {
+            const code = String(item.Code || '').trim().toUpperCase();
+            const name = String(item.Name || '').trim();
+            if (isValidTwStockCode_(code) && name) {
+              map[code] = name;
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 2. 櫃買中心（上櫃股票與債券 ETF）
+  try {
+    const res = UrlFetchApp.fetch('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes', fetchOpts);
+    if (res.getResponseCode() === 200) {
+      const arr = JSON.parse(res.getContentText('UTF-8'));
+      if (Array.isArray(arr)) {
+        arr.forEach((item) => {
+          const code = String(item.SecuritiesCompanyCode || '').trim().toUpperCase();
+          const name = String(item.CompanyName || '').trim();
+          if (isValidTwStockCode_(code) && name && !map[code]) {
+            map[code] = name;
+          }
+        });
+      }
+    }
+  } catch (_) {}
+
+  const count = Object.keys(map).length;
+  const updatedAt = new Date().toISOString();
+
+  if (count > 0) {
+    try {
+      const serialized = JSON.stringify(map);
+      const chunks = Math.ceil(serialized.length / STOCK_MAP_CHUNK_SIZE);
+      const putObj = {};
+      for (let i = 0; i < chunks; i++) {
+        putObj[STOCK_MAP_CACHE_PREFIX + i] = serialized.slice(i * STOCK_MAP_CHUNK_SIZE, (i + 1) * STOCK_MAP_CHUNK_SIZE);
+      }
+      putObj[STOCK_MAP_CACHE_PREFIX + 'meta'] = JSON.stringify({ chunks, count, updatedAt });
+      cache.putAll(putObj, STOCK_MAP_CACHE_TTL);
+    } catch (_) {}
+  }
+
+  return {
+    ok: count > 0,
+    cached: false,
+    updatedAt,
+    count,
+    map,
+    error: count > 0 ? undefined : '無法從證交所／櫃買中心取得台股代號表，請稍後再試。',
+  };
+}
+
+/**
  * GET API:
  * - ?action=ping&secret=...
  * - ?action=load&secret=...
+ * - ?action=getStockMap&secret=...(&force=1)
  */
 function doGet(e) {
   try {
@@ -286,6 +448,12 @@ function doGet(e) {
       return jsonResponse_({ ok: false, error: '驗證碼錯誤，請檢查同步驗證碼設定。' });
     }
     const action = String(params.action || 'load');
+
+    if (action === 'getStockMap') {
+      const force = params.force === '1' || params.force === 'true';
+      return jsonResponse_(getTwStockMap_(force));
+    }
+
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const data = readStateFromSheet_(ss);
 

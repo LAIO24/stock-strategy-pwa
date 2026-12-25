@@ -1593,8 +1593,147 @@ html, body {
 .pe-global-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 8px;
+  align-items: end;
   margin-bottom: 12px;
+}
+
+.pe-global-grid .field {
+  min-width: 0;
+}
+
+.pe-global-grid .field-label {
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+.pe-global-grid .input {
+  height: 40px;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: center;
+  padding: 0 6px;
+}
+
+/* Multi-Year PE Cards */
+.pe-multi-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pe-multi-card {
+  padding: 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pe-multi-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.9fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.pe-multi-head .field {
+  min-width: 0;
+}
+
+.pe-multi-del-btn {
+  height: 36px;
+  width: 34px;
+  padding: 0;
+}
+
+.pe-multi-years-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pe-multi-years-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pe-multi-years-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.pe-multi-years-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.pe-multi-years-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+}
+
+.pe-multi-yr-field {
+  min-width: 0;
+}
+
+.pe-multi-yr-field .input {
+  height: 36px;
+  text-align: center;
+  padding: 0 6px;
+}
+
+.pe-multi-results {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.pe-multi-res-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.pe-multi-res-item .res-label {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pe-multi-res-item strong {
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.rank-map-status {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.rank-head-actions {
+  flex-wrap: wrap;
 }
 
 .pe-year-chips {
@@ -2519,11 +2658,50 @@ html, body {
 
   /* 手機版 PE 全域參數與自訂試算列卡片化 */
   .pe-global-grid {
+    display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
+    align-items: end;
   }
   .pe-global-grid .field-label {
-    font-size: 0.7rem;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+  }
+  .pe-global-grid .input {
+    height: 40px;
+    width: 100%;
+    box-sizing: border-box;
+    text-align: center;
+    font-size: 16px;
+    padding: 0 4px;
+  }
+  .pe-multi-card {
+    padding: 10px;
+  }
+  .pe-multi-head {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.9fr) auto;
+    gap: 6px;
+  }
+  .pe-multi-years-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .pe-multi-yr-field .input {
+    font-size: 16px;
+    height: 38px;
+  }
+  .pe-multi-results {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .pe-multi-res-item {
+    padding: 6px;
+  }
+  .pe-multi-res-item strong {
+    font-size: 0.84rem;
   }
   .pe-quick-eps-bar {
     width: 100%;

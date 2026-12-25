@@ -1,9 +1,10 @@
-const CACHE_NAME = 'stock-strategy-tracker-v5';
+const CACHE_NAME = 'stock-strategy-tracker-v6';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './calc.js',
+  './tw-stocks-fallback.js',
   './app.js',
   './manifest.json',
   './icon.svg',

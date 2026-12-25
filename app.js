@@ -5,10 +5,14 @@
   const STORAGE_KEY = 'stock_strategy_tracker_v1';
   const THEME_KEY = 'stock_strategy_theme_v1';
   const CLOUD_KEY = 'stock_strategy_cloud_v1';
+  const TW_MAP_KEY = 'stock_strategy_tw_map_v1';
+  const TW_MAP_TTL_MS = 24 * 60 * 60 * 1000;
 
   let toastTimer = null;
   let autoSyncTimer = null;
   let cloudCfg = loadCloudCfg();
+  let twMapCache = loadTwMapCache();
+  let twMapFetching = false;
 
   function uid(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
@@ -165,6 +169,10 @@
     return { id: uid('pe'), name: '', eps: '', growthPct: '' };
   }
 
+  function defaultPeMultiRow() {
+    return { id: uid('pem'), name: '', eps: '', rates: ['', '', ''] };
+  }
+
   function defaultPeEstimator() {
     return {
       years: 3,
@@ -178,6 +186,7 @@
         defaultPeCustomRow(),
         defaultPeCustomRow(),
       ],
+      multiYearRows: [defaultPeMultiRow()],
     };
   }
 
@@ -217,6 +226,21 @@
           eps: r && r.eps !== undefined && r.eps !== null ? r.eps : '',
           growthPct: r && r.growthPct !== undefined && r.growthPct !== null ? r.growthPct : '',
         }));
+      }
+      if (!Array.isArray(pe.multiYearRows)) {
+        pe.multiYearRows = [defaultPeMultiRow()];
+      } else {
+        pe.multiYearRows = pe.multiYearRows.map((r) => {
+          const rates = Array.isArray(r && r.rates) && r.rates.length > 0
+            ? r.rates.map((v) => (v === null || v === undefined ? '' : v))
+            : ['', '', ''];
+          return {
+            id: (r && r.id) || uid('pem'),
+            name: r && r.name !== undefined && r.name !== null ? String(r.name) : '',
+            eps: r && r.eps !== undefined && r.eps !== null ? r.eps : '',
+            rates,
+          };
+        });
       }
     }
 
@@ -1141,9 +1165,193 @@
       .join('');
   }
 
+  /* ---- 台股代號表快取與查詢 ---- */
+
+  function loadTwMapCache() {
+    try {
+      const raw = localStorage.getItem(TW_MAP_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.map && typeof parsed.map === 'object') {
+          return {
+            updatedAt: parsed.updatedAt || null,
+            map: parsed.map,
+          };
+        }
+      }
+    } catch (_) {}
+    return { updatedAt: null, map: {} };
+  }
+
+  function saveTwMapCache() {
+    try {
+      localStorage.setItem(TW_MAP_KEY, JSON.stringify(twMapCache));
+    } catch (_) {}
+  }
+
+  function getMergedStockMap() {
+    const fb = window.TW_STOCKS_FALLBACK && typeof window.TW_STOCKS_FALLBACK === 'object'
+      ? window.TW_STOCKS_FALLBACK
+      : {};
+    const remote = twMapCache && twMapCache.map && typeof twMapCache.map === 'object'
+      ? twMapCache.map
+      : {};
+    return Object.assign({}, fb, remote);
+  }
+
+  function updateRankMapStatus() {
+    const el = document.getElementById('rank-stock-map-status');
+    if (!el) return;
+    const remoteCount = twMapCache && twMapCache.map ? Object.keys(twMapCache.map).length : 0;
+    const mergedCount = Object.keys(getMergedStockMap()).length;
+    if (twMapFetching) {
+      el.textContent = '台股代號表：正在從雲端更新…';
+      return;
+    }
+    if (remoteCount > 0) {
+      const ts = twMapCache.updatedAt ? '，更新於 ' + formatTimeShort(twMapCache.updatedAt) : '';
+      el.textContent = '台股代號表：全市場快取 ' + mergedCount.toLocaleString('zh-TW') + ' 檔' + ts + '（輸入代號或股名自動補齊）';
+    } else {
+      el.textContent = '台股代號表：離線內建常用 ' + mergedCount + ' 檔' + (cloudCfg.gasUrl ? '（點右方按鈕可同步全市場）' : '（設定雲端 GAS 後可同步全市場）');
+    }
+  }
+
+  function maybeAutoRefreshTwStockMap() {
+    if (!cloudCfg.gasUrl || twMapFetching) return;
+    const remoteCount = twMapCache && twMapCache.map ? Object.keys(twMapCache.map).length : 0;
+    const ts = twMapCache.updatedAt ? Date.parse(twMapCache.updatedAt) : 0;
+    if (remoteCount > 0 && ts > 0 && (Date.now() - ts) < TW_MAP_TTL_MS) {
+      return;
+    }
+    fetchTwStockMap(false, true);
+  }
+
+  async function fetchTwStockMap(force, silent) {
+    if (!cloudCfg.gasUrl) {
+      updateRankMapStatus();
+      if (!silent) showToast('尚未設定雲端 GAS 網址，目前使用離線內建常用台股表');
+      return;
+    }
+    if (twMapFetching) return;
+    twMapFetching = true;
+    updateRankMapStatus();
+    try {
+      const url = buildGasGetUrl('getStockMap') + (force ? '&force=1' : '');
+      const res = await fetch(url, { method: 'GET' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (!data.ok || !data.map || typeof data.map !== 'object') {
+        throw new Error(data.error || '代號表回傳格式錯誤');
+      }
+      twMapCache = {
+        updatedAt: data.updatedAt || new Date().toISOString(),
+        map: data.map,
+      };
+      saveTwMapCache();
+      refreshRankingDatalist();
+      if (!silent) {
+        showToast('已更新台股代號表（共 ' + Object.keys(data.map).length.toLocaleString('zh-TW') + ' 檔）');
+      }
+    } catch (err) {
+      if (!silent) {
+        showToast('更新台股代號表失敗：' + (err && err.message ? err.message : err));
+      }
+    } finally {
+      twMapFetching = false;
+      updateRankMapStatus();
+    }
+  }
+
+  /* ---- 逐年不同成長率試算（多年度） ---- */
+
+  function updatePeMultiCardCalc(cardEl, row) {
+    const pe = state.peEstimator;
+    const m = C.computeMultiYearPeMetrics(row.rates, pe.basePE, pe.mos, row.eps);
+    const validBadge = cardEl.querySelector('.pe-multi-valid-badge');
+    if (validBadge) {
+      validBadge.textContent = m.valid ? '採計 ' + m.validYears + ' 年' : '待填成長率';
+    }
+    cardEl.querySelector('.pm-out-mult').textContent = m.valid ? C.formatNumber(m.compoundMult, 2) + '×' : '-';
+    cardEl.querySelector('.pm-out-cagr').textContent = m.valid ? C.formatNumber(m.cagrPct, 2) + '%' : '-';
+    cardEl.querySelector('.pm-out-est').textContent = m.valid ? formatPeVal(m.estPE) : '-';
+    cardEl.querySelector('.pm-out-mos').textContent = m.valid ? formatPeVal(m.mosPE) : '-';
+    cardEl.querySelector('.pm-out-fair').textContent = m.valid ? formatPeVal(m.fairPrice) : '-';
+    cardEl.querySelector('.pm-out-buy').textContent = m.valid ? formatPeVal(m.mosPrice) : '-';
+  }
+
+  function updateAllPeMultiCalcs() {
+    const pe = state.peEstimator;
+    const listEl = document.getElementById('pe-multi-list');
+    if (!listEl) return;
+    listEl.querySelectorAll('.pe-multi-card[data-pem-id]').forEach((card) => {
+      const row = pe.multiYearRows.find((r) => r.id === card.dataset.pemId);
+      if (row) updatePeMultiCardCalc(card, row);
+    });
+  }
+
+  function renderPeMultiList() {
+    const pe = state.peEstimator;
+    const listEl = document.getElementById('pe-multi-list');
+    if (!listEl) return;
+    if (!pe.multiYearRows.length) {
+      listEl.innerHTML = '<div class="holdings-empty" style="font-size:0.84rem;">尚無多年度試算卡片，點擊右上角「＋ 新增一檔」開始建立</div>';
+      return;
+    }
+    listEl.innerHTML = pe.multiYearRows
+      .map((row) => {
+        const rates = Array.isArray(row.rates) && row.rates.length ? row.rates : ['', '', ''];
+        const m = C.computeMultiYearPeMetrics(rates, pe.basePE, pe.mos, row.eps);
+        const yearInputs = rates
+          .map(
+            (val, idx) =>
+              '<label class="field pe-multi-yr-field">' +
+                '<span class="field-label">第' + (idx + 1) + '年 %</span>' +
+                '<input type="number" class="input tabular pe-multi-rate-input" data-pem-rate-idx="' + idx + '" step="any" value="' + escapeHtml(val) + '" placeholder="例如 30">' +
+              '</label>'
+          )
+          .join('');
+        return (
+          '<div class="pe-multi-card" data-pem-id="' + escapeHtml(row.id) + '">' +
+            '<div class="pe-multi-head">' +
+              '<label class="field pe-multi-name-field">' +
+                '<span class="field-label">股名 / 備註</span>' +
+                '<input type="text" class="input pe-multi-name-input" data-pem-field="name" value="' + escapeHtml(row.name || '') + '" placeholder="選填，例如：2330 台積電">' +
+              '</label>' +
+              '<label class="field pe-multi-eps-field">' +
+                '<span class="field-label">目前 EPS</span>' +
+                '<input type="number" class="input tabular pe-multi-eps-input" data-pem-field="eps" step="any" min="0" value="' + escapeHtml(row.eps) + '" placeholder="選填">' +
+              '</label>' +
+              '<button type="button" class="btn btn-danger-ghost btn-xs pe-multi-del-btn" data-action="pe-multi-del-card" title="刪除此檔">✕</button>' +
+            '</div>' +
+            '<div class="pe-multi-years-bar">' +
+              '<div class="pe-multi-years-left">' +
+                '<span class="pe-multi-years-label">各年度預估成長率</span>' +
+                '<span class="badge badge-muted pe-multi-valid-badge tabular">' + (m.valid ? '採計 ' + m.validYears + ' 年' : '待填成長率') + '</span>' +
+              '</div>' +
+              '<div class="pe-multi-years-btns">' +
+                '<button type="button" class="btn btn-outline btn-xs" data-action="pe-multi-rem-year"' + (rates.length <= 1 ? ' disabled' : '') + '>－ 減一年</button>' +
+                '<button type="button" class="btn btn-outline btn-xs" data-action="pe-multi-add-year"' + (rates.length >= 15 ? ' disabled' : '') + '>＋ 加一年</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="pe-multi-years-grid">' + yearInputs + '</div>' +
+            '<div class="pe-multi-results">' +
+              '<div class="pe-multi-res-item"><span class="res-label">累計倍數</span><strong class="tabular pm-out-mult">' + (m.valid ? C.formatNumber(m.compoundMult, 2) + '×' : '-') + '</strong></div>' +
+              '<div class="pe-multi-res-item"><span class="res-label">等效 CAGR</span><strong class="tabular pm-out-cagr">' + (m.valid ? C.formatNumber(m.cagrPct, 2) + '%' : '-') + '</strong></div>' +
+              '<div class="pe-multi-res-item"><span class="res-label">預估本益比</span><strong class="tabular pm-out-est pe-out-est">' + (m.valid ? formatPeVal(m.estPE) : '-') + '</strong></div>' +
+              '<div class="pe-multi-res-item"><span class="res-label">安全邊際 PE</span><strong class="tabular pm-out-mos pe-out-mos">' + (m.valid ? formatPeVal(m.mosPE) : '-') + '</strong></div>' +
+              '<div class="pe-multi-res-item"><span class="res-label">合理目標價</span><strong class="tabular pm-out-fair pe-out-fair">' + (m.valid ? formatPeVal(m.fairPrice) : '-') + '</strong></div>' +
+              '<div class="pe-multi-res-item"><span class="res-label">安全買進價</span><strong class="tabular pm-out-buy pe-out-buy">' + (m.valid ? formatPeVal(m.mosPrice) : '-') + '</strong></div>' +
+            '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
   function renderPeTab() {
     syncPeGlobalInputs();
     renderPeCustomTable();
+    renderPeMultiList();
     renderPeFixedTable();
   }
 
@@ -1207,7 +1415,9 @@
   }
 
   function refreshRankingDatalist() {
-    const extra = state.stocks.map((s) => s.name);
+    const merged = getMergedStockMap();
+    const mapEntries = Object.keys(merged).map((code) => code + ' ' + merged[code]);
+    const extra = state.stocks.map((s) => s.name).concat(mapEntries);
     const list = C.getAllKnownRankingStocks(state.dailyRankings.records, extra);
     document.getElementById('ranking-stock-datalist').innerHTML = list
       .map((name) => '<option value="' + escapeHtml(name) + '"></option>')
@@ -1329,12 +1539,14 @@
   }
 
   function renderRankingTab() {
+    updateRankMapStatus();
     refreshRankingDatalist();
     syncRankEditorHeaderUI();
     renderRankInputsList();
     syncRankFilterUI();
     renderRankLeaderboard();
     renderRankHistory();
+    maybeAutoRefreshTwStockMap();
   }
 
   function renderAll() {
@@ -2040,6 +2252,7 @@
       saveState();
       updatePeFormulaBanner();
       updateAllPeCustomCalcs();
+      updateAllPeMultiCalcs();
       renderPeFixedTable();
     };
 
@@ -2128,7 +2341,69 @@
       renderPeFixedTable();
     });
 
+    // ---- Multi-Year PE Events ----
+    document.getElementById('btn-pe-multi-add').addEventListener('click', () => {
+      const row = defaultPeMultiRow();
+      state.peEstimator.multiYearRows.push(row);
+      saveState();
+      renderPeMultiList();
+      const input = document.querySelector('#pe-multi-list .pe-multi-card[data-pem-id="' + row.id + '"] input[data-pem-field="name"]');
+      if (input) input.focus();
+    });
+
+    document.getElementById('pe-multi-list').addEventListener('input', (e) => {
+      const card = e.target.closest('.pe-multi-card[data-pem-id]');
+      if (!card) return;
+      const row = state.peEstimator.multiYearRows.find((r) => r.id === card.dataset.pemId);
+      if (!row) return;
+
+      if (e.target.dataset.pemField === 'name') {
+        row.name = e.target.value;
+      } else if (e.target.dataset.pemField === 'eps') {
+        row.eps = e.target.value === '' ? '' : Number(e.target.value);
+      } else if (e.target.dataset.pemRateIdx !== undefined) {
+        const idx = Number(e.target.dataset.pemRateIdx);
+        if (Number.isInteger(idx) && idx >= 0 && idx < row.rates.length) {
+          row.rates[idx] = e.target.value === '' ? '' : Number(e.target.value);
+        }
+      }
+      saveState();
+      updatePeMultiCardCalc(card, row);
+    });
+
+    document.getElementById('pe-multi-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const card = btn.closest('.pe-multi-card[data-pem-id]');
+      if (!card) return;
+      const action = btn.dataset.action;
+      if (action === 'pe-multi-del-card') {
+        state.peEstimator.multiYearRows = state.peEstimator.multiYearRows.filter((r) => r.id !== card.dataset.pemId);
+        saveState();
+        renderPeMultiList();
+        return;
+      }
+      const row = state.peEstimator.multiYearRows.find((r) => r.id === card.dataset.pemId);
+      if (!row) return;
+      if (action === 'pe-multi-add-year') {
+        if (row.rates.length < 15) {
+          row.rates.push('');
+          saveState();
+          renderPeMultiList();
+        }
+      } else if (action === 'pe-multi-rem-year') {
+        if (row.rates.length > 1) {
+          row.rates.pop();
+          saveState();
+          renderPeMultiList();
+        }
+      }
+    });
+
     // ---- Daily Ranking Events ----
+    document.getElementById('btn-rank-refresh-map').addEventListener('click', () => {
+      fetchTwStockMap(true, false);
+    });
     document.getElementById('rank-date').addEventListener('change', (e) => {
       if (!e.target.value) return;
       loadRankingEditorForDate(e.target.value);
@@ -2172,6 +2447,38 @@
       }
     });
 
+    const resolveRankSlotInput = (inp) => {
+      if (!inp) return;
+      const idx = Number(inp.dataset.rankIdx);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= rankEditorItems.length) return;
+      const resolved = C.resolveStockInput(inp.value, getMergedStockMap());
+      if (resolved !== inp.value) {
+        inp.value = resolved;
+      }
+      rankEditorItems[idx] = resolved;
+    };
+
+    document.getElementById('rank-inputs-list').addEventListener('focusout', (e) => {
+      const inp = e.target.closest('input.rank-stock-input');
+      if (inp) resolveRankSlotInput(inp);
+    });
+
+    document.getElementById('rank-inputs-list').addEventListener('change', (e) => {
+      const inp = e.target.closest('input.rank-stock-input');
+      if (inp) resolveRankSlotInput(inp);
+    });
+
+    document.getElementById('rank-inputs-list').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const inp = e.target.closest('input.rank-stock-input');
+      if (!inp) return;
+      e.preventDefault();
+      resolveRankSlotInput(inp);
+      const nextIdx = Number(inp.dataset.rankIdx) + 1;
+      const nextInp = document.querySelector('#rank-inputs-list input.rank-stock-input[data-rank-idx="' + nextIdx + '"]');
+      if (nextInp) nextInp.focus();
+    });
+
     document.getElementById('rank-inputs-list').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-action="rank-clear-slot"]');
       if (!btn) return;
@@ -2201,9 +2508,10 @@
       const lines = raw.includes('\n')
         ? raw.split(/\r?\n/)
         : raw.split(/[,，、\t]+/);
+      const stockMap = getMergedStockMap();
       const tokens = lines
         .map((line) => line.replace(/^\s*(?:#?\d+\s*[.、．)\]:：-]\s*)/, ''))
-        .map((line) => C.normalizeStockToken(line))
+        .map((line) => C.resolveStockInput(line, stockMap))
         .filter(Boolean);
 
       if (!tokens.length) {
@@ -2216,7 +2524,7 @@
       closeModal('modal-rank-paste');
       renderRankInputsList();
       const extra = tokens.length > rankEditorTopN ? '（超過 ' + rankEditorTopN + ' 名的項目已略過）' : '';
-      showToast('已填入 ' + Math.min(tokens.length, rankEditorTopN) + ' 檔股票' + extra);
+      showToast('已自動轉換並填入 ' + Math.min(tokens.length, rankEditorTopN) + ' 檔股票' + extra);
     });
 
     document.getElementById('btn-rank-save').addEventListener('click', () => {
@@ -2225,10 +2533,11 @@
         showToast('請選擇有效日期');
         return;
       }
+      const stockMap = getMergedStockMap();
       const cleaned = [];
       let nonEmptyCount = 0;
       for (let i = 0; i < rankEditorTopN; i++) {
-        const token = C.normalizeStockToken(rankEditorItems[i]);
+        const token = C.resolveStockInput(rankEditorItems[i], stockMap);
         cleaned.push(token);
         if (token) nonEmptyCount++;
       }
@@ -2430,6 +2739,7 @@
     registerServiceWorker();
     if (cloudCfg.gasUrl) {
       cloudPull(true);
+      maybeAutoRefreshTwStockMap();
     } else {
       setCloudStatus('idle', '雲端同步');
     }

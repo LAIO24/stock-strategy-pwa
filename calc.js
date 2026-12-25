@@ -456,6 +456,117 @@
     };
   }
 
+  /**
+   * 計算多年度逐年不同成長率預估本益比（內部全程保留完整浮點精度）
+   * 僅連乘有填寫有效數值且 (1 + g%) > 0 的年度，空白年度自動忽略。
+   * @param {Array<number|string|null|undefined>} growthRates
+   * @param {number|string} basePE
+   * @param {number|string} mos
+   * @param {number|string|null} [eps]
+   */
+  function computeMultiYearPeMetrics(growthRates, basePE, mos, eps) {
+    const bPe = toFiniteNumber(basePE, NaN);
+    const m = toFiniteNumber(mos, NaN);
+    const e = toFiniteNumber(eps, NaN);
+    const list = Array.isArray(growthRates) ? growthRates : [];
+
+    const validRates = [];
+    for (let i = 0; i < list.length; i++) {
+      const val = list[i];
+      if (val === '' || val === null || val === undefined) continue;
+      const gPct = Number(val);
+      if (Number.isFinite(gPct) && (1 + gPct / 100) > 0) {
+        validRates.push(gPct);
+      }
+    }
+
+    const validYears = validRates.length;
+    if (validYears === 0 || !Number.isFinite(bPe) || bPe <= 0 || !Number.isFinite(m) || m <= 0) {
+      return {
+        valid: false,
+        validYears: 0,
+        compoundMult: null,
+        cagrPct: null,
+        estPE: null,
+        mosPE: null,
+        fairPrice: null,
+        mosPrice: null,
+      };
+    }
+
+    let compoundMult = 1;
+    for (let i = 0; i < validRates.length; i++) {
+      compoundMult *= (1 + validRates[i] / 100);
+    }
+
+    const cagrPct = (Math.pow(compoundMult, 1 / validYears) - 1) * 100;
+    const estPE = bPe * compoundMult;
+    const mosPE = estPE * m;
+    const hasEps = Number.isFinite(e) && e > 0;
+    const fairPrice = hasEps ? e * estPE : null;
+    const mosPrice = hasEps ? e * mosPE : null;
+
+    return {
+      valid: true,
+      validYears,
+      compoundMult,
+      cagrPct,
+      estPE,
+      mosPE,
+      fairPrice,
+      mosPrice,
+    };
+  }
+
+  /**
+   * 台股代號／名稱雙向自動解析為「代號 名稱」標準格式
+   * @param {string} rawInput
+   * @param {Record<string, string>} stockMap
+   */
+  function resolveStockInput(rawInput, stockMap) {
+    const token = normalizeStockToken(rawInput);
+    if (!token) return '';
+    if (!stockMap || typeof stockMap !== 'object') return token;
+
+    const upper = token.toUpperCase();
+    // 1. 完全符合代號（如 2330、0050、00631l）
+    if (Object.prototype.hasOwnProperty.call(stockMap, upper) && stockMap[upper]) {
+      return upper + ' ' + stockMap[upper];
+    }
+
+    // 2. 前置代號（如 "2330 台積電"、"2330台積電"）
+    const leadMatch = token.match(/^([0-9]{4,6}[A-Za-z]?)\s*(.*)$/);
+    if (leadMatch) {
+      const code = leadMatch[1].toUpperCase();
+      if (Object.prototype.hasOwnProperty.call(stockMap, code) && stockMap[code]) {
+        return code + ' ' + stockMap[code];
+      }
+    }
+
+    // 3. 後置代號（如 "台積電 2330"）
+    const trailMatch = token.match(/^(.+?)\s+([0-9]{4,6}[A-Za-z]?)$/);
+    if (trailMatch) {
+      const code = trailMatch[2].toUpperCase();
+      if (Object.prototype.hasOwnProperty.call(stockMap, code) && stockMap[code]) {
+        return code + ' ' + stockMap[code];
+      }
+    }
+
+    // 4. 中文名稱反向比對（如 "台積電" -> "2330 台積電"）
+    const lowerToken = token.toLowerCase();
+    const keys = Object.keys(stockMap);
+    for (let i = 0; i < keys.length; i++) {
+      const code = keys[i];
+      const name = stockMap[code];
+      if (name && String(name).toLowerCase() === lowerToken) {
+        return code + ' ' + name;
+      }
+    }
+
+    // 5. 找不到則保留原輸入（已去多餘空白）
+    return token;
+  }
+
   return {
     cleanFloat,
     computeMultiplier,
@@ -468,8 +579,10 @@
     getFormulaPreview,
     computePeMetrics,
     generateFixedPeTable,
+    computeMultiYearPeMetrics,
     computeRankScore,
     normalizeStockToken,
+    resolveStockInput,
     shiftIsoDate,
     getAllKnownRankingStocks,
     computeRankingLeaderboard,

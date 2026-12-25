@@ -502,21 +502,22 @@
 
           <div class="pe-global-grid">
             <label class="field">
-              <span class="field-label">複合成長年數 (N)</span>
+              <span class="field-label">複合成長年數</span>
               <input type="number" id="pe-years" class="input tabular" step="any" min="0.1" value="3" placeholder="3">
             </label>
             <label class="field">
-              <span class="field-label">基礎本益比 (Base PE)</span>
+              <span class="field-label">基礎本益比</span>
               <input type="number" id="pe-base" class="input tabular" step="any" min="0.1" value="10" placeholder="10">
             </label>
             <label class="field">
-              <span class="field-label">安全邊際 (MOS)</span>
+              <span class="field-label">安全邊際</span>
               <input type="number" id="pe-mos" class="input tabular" step="0.01" min="0.01" value="0.85" placeholder="0.85">
             </label>
           </div>
 
           <div class="preset-chips pe-year-chips" aria-label="快速選擇複合成長年數">
             <span class="preset-label">快捷年數：</span>
+            <button type="button" class="chip" data-pe-years="1">1年</button>
             <button type="button" class="chip" data-pe-years="2">2年</button>
             <button type="button" class="chip" data-pe-years="3">3年</button>
             <button type="button" class="chip" data-pe-years="4">4年</button>
@@ -560,6 +561,20 @@
               <tbody id="pe-custom-tbody"></tbody>
             </table>
           </div>
+        </section>
+
+        <!-- 區塊 M：逐年不同成長率試算（多年度） -->
+        <section class="card panel" aria-labelledby="pe-multi-heading">
+          <div class="panel-header">
+            <div>
+              <h2 id="pe-multi-heading" class="panel-title">逐年不同成長率試算（多年度）</h2>
+              <p class="panel-desc">可為每檔股票填入各年度不同成長率（未填的空白年度自動忽略），即時計算累計倍數、等效年化 CAGR 與目標買進價</p>
+            </div>
+            <div class="panel-header-actions">
+              <button type="button" id="btn-pe-multi-add" class="btn btn-primary btn-sm">＋ 新增一檔</button>
+            </div>
+          </div>
+          <div id="pe-multi-list" class="pe-multi-list"></div>
         </section>
 
         <!-- 區塊 B：固定級距對照表 (5% ~ 100%) -->
@@ -606,8 +621,10 @@
             <div>
               <h2 id="rank-entry-heading" class="panel-title">🏆 每日排名登錄</h2>
               <p class="panel-desc">反向計分：第 r 名得分 = N - r + 1（例如 10 名時第 1 名 10 分、第 10 名 1 分）</p>
+              <div id="rank-stock-map-status" class="rank-map-status">台股代號表：載入中…</div>
             </div>
-            <div class="panel-header-actions">
+            <div class="panel-header-actions rank-head-actions">
+              <button type="button" id="btn-rank-refresh-map" class="btn btn-ghost btn-sm" title="從雲端 GAS 抓取證交所／櫃買中心最新台股代號表">🔄 更新台股代號表</button>
               <button type="button" id="btn-rank-batch-open" class="btn btn-outline btn-sm">📋 快速貼上清單</button>
             </div>
           </div>
@@ -875,7 +892,7 @@
         <button type="button" class="icon-btn" data-close-modal="modal-rank-paste" aria-label="關閉">✕</button>
       </div>
       <div class="modal-body">
-        <p class="panel-desc">每行一檔股票（也可貼上帶有 <code>1.</code>、<code>2、</code> 序號的清單，或單行逗號分隔），系統會自動清除前後空白並依序填入第 1～N 名。</p>
+        <p class="panel-desc">每行一檔股票（可貼純代號如 <code>2330</code>、<code>2317</code> 或帶 <code>1.</code>、<code>2、</code> 序號，或單行逗號分隔），系統會自動查詢台股代號表轉換為「<code>代號 名稱</code>」填入第 1～N 名。</p>
         <textarea id="rank-paste-text" class="textarea" rows="8" placeholder="例如：&#10;1. 台積電 2330&#10;2. 聯發科 2454&#10;3. 鴻海 2317"></textarea>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal="modal-rank-paste">取消</button>
@@ -889,6 +906,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="calc.js"></script>
+  <script src="tw-stocks-fallback.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

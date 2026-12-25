@@ -230,4 +230,33 @@ assert.deepStrictEqual(lbCustom.matchedDates, ['2026-12-10', '2026-11-01']);
 const known = C.getAllKnownRankingStocks(sampleRecords);
 assert.ok(known.includes('StockC') && known.includes('StockZ'));
 
-console.log('ALL 15 TEST SUITES PASSED');
+// 16. 多年度逐年不同成長率試算
+const multi = C.computeMultiYearPeMetrics([50, 60, 30], 10, 0.85, 10);
+assert.strictEqual(multi.valid, true);
+assert.strictEqual(multi.validYears, 3);
+const expectedMult = 1.5 * 1.6 * 1.3; // 3.12
+approxEqual(multi.compoundMult, expectedMult, 1e-12, 'Multi-year mult');
+approxEqual(multi.cagrPct, (Math.pow(expectedMult, 1 / 3) - 1) * 100, 1e-9, 'Multi-year CAGR');
+approxEqual(multi.estPE, 10 * expectedMult, 1e-12, 'Multi-year estPE');
+approxEqual(multi.mosPE, 10 * expectedMult * 0.85, 1e-12, 'Multi-year mosPE');
+approxEqual(multi.fairPrice, 100 * expectedMult, 1e-9, 'Multi-year fairPrice');
+approxEqual(multi.mosPrice, 100 * expectedMult * 0.85, 1e-9, 'Multi-year mosPrice');
+
+// 空白年度自動忽略
+const multiBlank = C.computeMultiYearPeMetrics([50, '', null, 20], 10, 0.85, '');
+assert.strictEqual(multiBlank.validYears, 2);
+approxEqual(multiBlank.compoundMult, 1.5 * 1.2, 1e-12, 'Multi-year blank skip mult');
+assert.strictEqual(multiBlank.fairPrice, null);
+assert.strictEqual(C.computeMultiYearPeMetrics(['', '', ''], 10, 0.85, 10).valid, false);
+
+// 17. 台股代號雙向解析
+const miniMap = { '2330': '台積電', '0050': '元大台灣50', '00631L': '元大台灣50正2', '2317': '鴻海' };
+assert.strictEqual(C.resolveStockInput('2330', miniMap), '2330 台積電');
+assert.strictEqual(C.resolveStockInput(' 00631l ', miniMap), '00631L 元大台灣50正2');
+assert.strictEqual(C.resolveStockInput('台積電', miniMap), '2330 台積電');
+assert.strictEqual(C.resolveStockInput('鴻海 2317', miniMap), '2317 鴻海');
+assert.strictEqual(C.resolveStockInput('2330台積電', miniMap), '2330 台積電');
+assert.strictEqual(C.resolveStockInput('9999 自訂股', miniMap), '9999 自訂股');
+assert.strictEqual(C.resolveStockInput('   ', miniMap), '');
+
+console.log('ALL 17 TEST SUITES PASSED');

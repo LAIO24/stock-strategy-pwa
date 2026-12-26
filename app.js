@@ -13,6 +13,8 @@
   let cloudCfg = loadCloudCfg();
   let twMapCache = loadTwMapCache();
   let twMapFetching = false;
+  let twMapStatusLevel = 'idle'; // 'idle' | 'ok' | 'warn' | 'err'
+  let twMapLastNote = '';
 
   function uid(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
@@ -545,7 +547,7 @@
     return Number(unitSize) === 1 ? '股' : '張';
   }
 
-  function showToast(msg) {
+  function showToast(msg, durationMs) {
     const el = document.getElementById('toast');
     if (!el) return;
     el.textContent = msg;
@@ -553,7 +555,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       el.hidden = true;
-    }, 2400);
+    }, durationMs || 2400);
   }
 
   function applyTheme(theme) {
@@ -1165,7 +1167,7 @@
       .join('');
   }
 
-  /* ---- 台股代號表快取與查詢 ---- */
+  /* ---- 台股代號表快取與查詢（三層備援：GAS → FinMind → ./tw_stocks.json） ---- */
 
   function loadTwMapCache() {
     try {
@@ -1175,12 +1177,13 @@
         if (parsed && parsed.map && typeof parsed.map === 'object') {
           return {
             updatedAt: parsed.updatedAt || null,
+            source: parsed.source || '雲端快取',
             map: parsed.map,
           };
         }
       }
     } catch (_) {}
-    return { updatedAt: null, map: {} };
+    return { updatedAt: null, source: '', map: {} };
   }
 
   function saveTwMapCache() {
@@ -1202,22 +1205,52 @@
   function updateRankMapStatus() {
     const el = document.getElementById('rank-stock-map-status');
     if (!el) return;
+    el.classList.remove('is-warn', 'is-err');
     const remoteCount = twMapCache && twMapCache.map ? Object.keys(twMapCache.map).length : 0;
     const mergedCount = Object.keys(getMergedStockMap()).length;
     if (twMapFetching) {
-      el.textContent = '台股代號表：正在從雲端更新…';
+      el.textContent = '台股代號表：正在更新（依序嘗試 GAS → FinMind → tw_stocks.json）…';
+      return;
+    }
+    if (twMapStatusLevel === 'err' && twMapLastNote) {
+      el.classList.add('is-err');
+      el.textContent = twMapLastNote;
+      return;
+    }
+    if (twMapStatusLevel === 'warn' && twMapLastNote) {
+      el.classList.add('is-warn');
+      el.textContent = twMapLastNote;
       return;
     }
     if (remoteCount > 0) {
-      const ts = twMapCache.updatedAt ? '，更新於 ' + formatTimeShort(twMapCache.updatedAt) : '';
-      el.textContent = '台股代號表：全市場快取 ' + mergedCount.toLocaleString('zh-TW') + ' 檔' + ts + '（輸入代號或股名自動補齊）';
+      const src = twMapCache.source ? '｜來源：' + twMapCache.source : '';
+      const ts = twMapCache.updatedAt ? '｜更新於 ' + formatTimeShort(twMapCache.updatedAt) : '';
+      el.textContent = '台股代號表：已快取 ' + mergedCount.toLocaleString('zh-TW') + ' 檔' + src + ts;
     } else {
-      el.textContent = '台股代號表：離線內建常用 ' + mergedCount + ' 檔' + (cloudCfg.gasUrl ? '（點右方按鈕可同步全市場）' : '（設定雲端 GAS 後可同步全市場）');
+      el.textContent = '台股代號表：離線內建常用 ' + mergedCount + ' 檔（點右方按鈕可同步全市場）';
+    }
+  }
+
+  async function parseJsonResponseSafe(res, label) {
+    const text = await res.text();
+    if (!res.ok) {
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 120);
+      throw new Error(label + ' HTTP ' + res.status + (snippet ? '：' + snippet : ''));
+    }
+    try {
+      return JSON.parse(text);
+    } catch (_) {
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 120);
+      const isHtml = /<!doctype|<html/i.test(text);
+      const hint = isHtml && label === 'GAS'
+        ? '（GAS 回傳網頁而非 JSON，請確認已部署新版本並完成授權）'
+        : '';
+      throw new Error(label + ' 回傳非 JSON' + hint + (snippet ? '：' + snippet : ''));
     }
   }
 
   function maybeAutoRefreshTwStockMap() {
-    if (!cloudCfg.gasUrl || twMapFetching) return;
+    if (twMapFetching) return;
     const remoteCount = twMapCache && twMapCache.map ? Object.keys(twMapCache.map).length : 0;
     const ts = twMapCache.updatedAt ? Date.parse(twMapCache.updatedAt) : 0;
     if (remoteCount > 0 && ts > 0 && (Date.now() - ts) < TW_MAP_TTL_MS) {
@@ -1227,39 +1260,106 @@
   }
 
   async function fetchTwStockMap(force, silent) {
-    if (!cloudCfg.gasUrl) {
-      updateRankMapStatus();
-      if (!silent) showToast('尚未設定雲端 GAS 網址，目前使用離線內建常用台股表');
-      return;
-    }
     if (twMapFetching) return;
     twMapFetching = true;
+    twMapStatusLevel = 'idle';
+    twMapLastNote = '';
     updateRankMapStatus();
-    try {
-      const url = buildGasGetUrl('getStockMap') + (force ? '&force=1' : '');
-      const res = await fetch(url, { method: 'GET' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json();
-      if (!data.ok || !data.map || typeof data.map !== 'object') {
-        throw new Error(data.error || '代號表回傳格式錯誤');
+
+    const errors = [];
+    let resolvedMap = null;
+    let resolvedSource = '';
+    let resolvedUpdatedAt = new Date().toISOString();
+
+    // Tier 1: Google Apps Script（若有設定 GAS 網址）
+    if (cloudCfg.gasUrl) {
+      try {
+        const url = buildGasGetUrl('getStockMap') + (force ? '&force=1' : '');
+        const res = await fetch(url, { method: 'GET' });
+        const data = await parseJsonResponseSafe(res, 'GAS');
+        if (!data.ok) {
+          throw new Error(data.error || 'GAS 回傳 ok:false');
+        }
+        if (!data.map || typeof data.map !== 'object' || Object.keys(data.map).length === 0) {
+          throw new Error('GAS 回傳空代號表（' + (Array.isArray(data.warnings) ? data.warnings.join('；') : '無明細') + '）');
+        }
+        resolvedMap = data.map;
+        resolvedSource = 'GAS' + (data.cached ? '快取' : '');
+        resolvedUpdatedAt = data.updatedAt || resolvedUpdatedAt;
+      } catch (err) {
+        errors.push('GAS：' + (err && err.message ? err.message : String(err)));
       }
+    }
+
+    // Tier 2: FinMind 支援 CORS 免費開放資料集
+    if (!resolvedMap) {
+      try {
+        const res = await fetch('https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockInfo', { method: 'GET' });
+        const json = await parseJsonResponseSafe(res, 'FinMind');
+        const list = json && Array.isArray(json.data) ? json.data : [];
+        const map = {};
+        list.forEach((item) => {
+          const code = String(item.stock_id || '').trim().toUpperCase();
+          const name = String(item.stock_name || '').trim();
+          if (C.isValidTwStockCode(code) && name && !map[code]) {
+            map[code] = name;
+          }
+        });
+        if (Object.keys(map).length === 0) {
+          throw new Error('FinMind 回傳 0 筆有效台股資料');
+        }
+        resolvedMap = map;
+        resolvedSource = 'FinMind';
+      } catch (err) {
+        errors.push('FinMind：' + (err && err.message ? err.message : String(err)));
+      }
+    }
+
+    // Tier 3: 專案根目錄靜態檔 ./tw_stocks.json
+    if (!resolvedMap) {
+      try {
+        const res = await fetch('./tw_stocks.json', { cache: force ? 'no-cache' : 'default' });
+        const map = await parseJsonResponseSafe(res, 'tw_stocks.json');
+        if (!map || typeof map !== 'object' || Object.keys(map).length === 0) {
+          throw new Error('靜態檔內容為空');
+        }
+        resolvedMap = map;
+        resolvedSource = '本機靜態檔 tw_stocks.json';
+      } catch (err) {
+        errors.push('tw_stocks.json：' + (err && err.message ? err.message : String(err)));
+      }
+    }
+
+    twMapFetching = false;
+
+    if (resolvedMap) {
+      const count = Object.keys(resolvedMap).length;
       twMapCache = {
-        updatedAt: data.updatedAt || new Date().toISOString(),
-        map: data.map,
+        updatedAt: resolvedUpdatedAt,
+        source: resolvedSource,
+        map: resolvedMap,
       };
       saveTwMapCache();
       refreshRankingDatalist();
-      if (!silent) {
-        showToast('已更新台股代號表（共 ' + Object.keys(data.map).length.toLocaleString('zh-TW') + ' 檔）');
+
+      if (errors.length > 0) {
+        twMapStatusLevel = 'warn';
+        twMapLastNote = '已改用 ' + resolvedSource + '（' + count.toLocaleString('zh-TW') + ' 檔）｜前序來源失敗：' + errors.join(' / ');
+        if (!silent) showToast(twMapLastNote, 5000);
+      } else {
+        twMapStatusLevel = 'ok';
+        twMapLastNote = '';
+        if (!silent) {
+          showToast('已更新台股代號表：' + count.toLocaleString('zh-TW') + ' 檔（來源：' + resolvedSource + '）', 3000);
+        }
       }
-    } catch (err) {
-      if (!silent) {
-        showToast('更新台股代號表失敗：' + (err && err.message ? err.message : err));
-      }
-    } finally {
-      twMapFetching = false;
-      updateRankMapStatus();
+    } else {
+      twMapStatusLevel = 'err';
+      twMapLastNote = '更新台股代號表失敗：' + errors.join(' / ');
+      if (!silent) showToast(twMapLastNote, 5500);
     }
+
+    updateRankMapStatus();
   }
 
   /* ---- 逐年不同成長率試算（多年度） ---- */
@@ -2739,10 +2839,10 @@
     registerServiceWorker();
     if (cloudCfg.gasUrl) {
       cloudPull(true);
-      maybeAutoRefreshTwStockMap();
     } else {
       setCloudStatus('idle', '雲端同步');
     }
+    maybeAutoRefreshTwStockMap();
   }
 
   init();

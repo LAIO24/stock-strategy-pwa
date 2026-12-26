@@ -259,4 +259,24 @@ assert.strictEqual(C.resolveStockInput('2330台積電', miniMap), '2330 台積�
 assert.strictEqual(C.resolveStockInput('9999 自訂股', miniMap), '9999 自訂股');
 assert.strictEqual(C.resolveStockInput('   ', miniMap), '');
 
-console.log('ALL 17 TEST SUITES PASSED');
+// 18. 台股代號嚴格過濾權證 & 驗證根目錄 tw_stocks.json
+assert.strictEqual(C.isValidTwStockCode('2330'), true);
+assert.strictEqual(C.isValidTwStockCode('0050'), true);
+assert.strictEqual(C.isValidTwStockCode('00878'), true);
+assert.strictEqual(C.isValidTwStockCode('00631l'), true);
+assert.strictEqual(C.isValidTwStockCode('00679B'), true);
+assert.strictEqual(C.isValidTwStockCode('030001'), false);
+assert.strictEqual(C.isValidTwStockCode('081234'), false);
+assert.strictEqual(C.isValidTwStockCode('700001'), false);
+assert.strictEqual(C.isValidTwStockCode('01001T'), false);
+
+const fs = require('fs');
+const path = require('path');
+const twJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'tw_stocks.json'), 'utf8'));
+const twKeys = Object.keys(twJson);
+assert.ok(twKeys.length >= 1800, 'Expected >= 1800 stocks in tw_stocks.json, got ' + twKeys.length);
+assert.strictEqual(twJson['2330'], '台積電');
+assert.strictEqual(twJson['0050'], '元大台灣50');
+assert.ok(twKeys.every((k) => C.isValidTwStockCode(k)), 'All tw_stocks.json keys must pass isValidTwStockCode');
+
+console.log('ALL 18 TEST SUITES PASSED (tw_stocks.json: ' + twKeys.length + ' entries)');

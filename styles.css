@@ -1730,6 +1730,22 @@ html, body {
   margin-top: 4px;
   font-size: 0.75rem;
   color: var(--text-muted);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.rank-map-status.is-warn {
+  color: #b45309;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .rank-map-status.is-warn {
+  color: #fbbf24;
+}
+
+.rank-map-status.is-err {
+  color: var(--up);
+  font-weight: 600;
 }
 
 .rank-head-actions {

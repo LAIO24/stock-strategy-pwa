@@ -324,9 +324,35 @@ function isValidTwStockCode_(code) {
   return /^[1-9]\d{3}$/.test(c) || /^00\d{2,4}[A-Z]?$/.test(c);
 }
 
+/**
+ * 供 Apps Script 編輯器下拉選單手動執行一次（完成 UrlFetchApp 授權並測試抓取結果）
+ */
+function getStockMap() {
+  const result = getTwStockMap_(true);
+  Logger.log(
+    'ok=' + result.ok +
+    ', count=' + result.count +
+    ', sources=' + JSON.stringify(result.sources) +
+    ', warnings=' + JSON.stringify(result.warnings)
+  );
+  return {
+    ok: result.ok,
+    count: result.count,
+    sources: result.sources,
+    warnings: result.warnings,
+    updatedAt: result.updatedAt,
+    sample2330: result.map && result.map['2330'],
+    sample0050: result.map && result.map['0050'],
+  };
+}
+
 function getTwStockMap_(forceRefresh) {
-  const cache = CacheService.getScriptCache();
-  if (!forceRefresh) {
+  let cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+  } catch (_) {}
+
+  if (!forceRefresh && cache) {
     try {
       const metaRaw = cache.get(STOCK_MAP_CACHE_PREFIX + 'meta');
       if (metaRaw) {
@@ -344,7 +370,9 @@ function getTwStockMap_(forceRefresh) {
             ok: true,
             cached: true,
             updatedAt: meta.updatedAt,
-            count: meta.count,
+            count: meta.count || Object.keys(map).length,
+            sources: meta.sources || ['cache'],
+            warnings: [],
             map,
           };
         }
@@ -353,66 +381,159 @@ function getTwStockMap_(forceRefresh) {
   }
 
   const map = {};
-  const fetchOpts = { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } };
+  const sources = [];
+  const warnings = [];
+  const fetchOpts = {
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      'Accept': 'application/json,text/plain,*/*',
+    },
+  };
 
-  // 1. 證交所（優先 RWD 接口，失敗則改用 OpenAPI）
-  let twseLoaded = false;
+  let hadSourceError = false;
+
+  // 1. 上市（TWSE）：優先輕量 OpenAPI（約 300KB），失敗再試 www.twse.com.tw RWD
+  let twseCount = 0;
   try {
-    const res = UrlFetchApp.fetch('https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=json', fetchOpts);
-    if (res.getResponseCode() === 200) {
-      const json = JSON.parse(res.getContentText('UTF-8'));
-      if (json && Array.isArray(json.data)) {
-        json.data.forEach((row) => {
-          const code = String(row[0] || '').trim().toUpperCase();
-          const name = String(row[1] || '').trim();
-          if (isValidTwStockCode_(code) && name) {
-            map[code] = name;
-          }
-        });
-        twseLoaded = Object.keys(map).length > 0;
-      }
-    }
-  } catch (_) {}
-
-  if (!twseLoaded) {
-    try {
-      const res = UrlFetchApp.fetch('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL', fetchOpts);
-      if (res.getResponseCode() === 200) {
-        const arr = JSON.parse(res.getContentText('UTF-8'));
-        if (Array.isArray(arr)) {
-          arr.forEach((item) => {
-            const code = String(item.Code || '').trim().toUpperCase();
-            const name = String(item.Name || '').trim();
-            if (isValidTwStockCode_(code) && name) {
-              map[code] = name;
-            }
-          });
-        }
-      }
-    } catch (_) {}
-  }
-
-  // 2. 櫃買中心（上櫃股票與債券 ETF）
-  try {
-    const res = UrlFetchApp.fetch('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes', fetchOpts);
-    if (res.getResponseCode() === 200) {
+    const res = UrlFetchApp.fetch('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL', fetchOpts);
+    const code = res.getResponseCode();
+    if (code === 200) {
       const arr = JSON.parse(res.getContentText('UTF-8'));
       if (Array.isArray(arr)) {
         arr.forEach((item) => {
-          const code = String(item.SecuritiesCompanyCode || '').trim().toUpperCase();
-          const name = String(item.CompanyName || '').trim();
-          if (isValidTwStockCode_(code) && name && !map[code]) {
-            map[code] = name;
+          const stockCode = String(item.Code || '').trim().toUpperCase();
+          const stockName = String(item.Name || '').trim();
+          if (isValidTwStockCode_(stockCode) && stockName && !map[stockCode]) {
+            map[stockCode] = stockName;
+            twseCount++;
           }
         });
       }
+      if (twseCount > 0) sources.push('TWSE_OpenAPI(' + twseCount + ')');
+      else warnings.push('TWSE_OpenAPI 回傳 0 筆');
+    } else {
+      warnings.push('TWSE_OpenAPI HTTP ' + code);
     }
-  } catch (_) {}
+  } catch (err) {
+    warnings.push('TWSE_OpenAPI 錯誤: ' + String(err && err.message ? err.message : err));
+  }
+
+  if (twseCount === 0) {
+    try {
+      const res = UrlFetchApp.fetch('https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY_ALL?response=json', fetchOpts);
+      const code = res.getResponseCode();
+      if (code === 200) {
+        const json = JSON.parse(res.getContentText('UTF-8'));
+        if (json && Array.isArray(json.data)) {
+          json.data.forEach((row) => {
+            const stockCode = String(row[0] || '').trim().toUpperCase();
+            const stockName = String(row[1] || '').trim();
+            if (isValidTwStockCode_(stockCode) && stockName && !map[stockCode]) {
+              map[stockCode] = stockName;
+              twseCount++;
+            }
+          });
+        }
+        if (twseCount > 0) sources.push('TWSE_RWD(' + twseCount + ')');
+        else warnings.push('TWSE_RWD 回傳 0 筆');
+      } else {
+        warnings.push('TWSE_RWD HTTP ' + code);
+      }
+    } catch (err) {
+      warnings.push('TWSE_RWD 錯誤: ' + String(err && err.message ? err.message : err));
+    }
+  }
+  if (twseCount === 0) hadSourceError = true;
+
+  // 2a. 上櫃（TPEx）：優先輕量公司基本資料 mopsfin_t187ap03_O
+  let tpexCount = 0;
+  try {
+    const res = UrlFetchApp.fetch('https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O', fetchOpts);
+    const code = res.getResponseCode();
+    if (code === 200) {
+      const arr = JSON.parse(res.getContentText('UTF-8'));
+      if (Array.isArray(arr)) {
+        arr.forEach((item) => {
+          const stockCode = String(item.SecuritiesCompanyCode || '').trim().toUpperCase();
+          const stockName = String(item.CompanyAbbreviation || item.CompanyName || '').trim();
+          if (isValidTwStockCode_(stockCode) && stockName && !map[stockCode]) {
+            map[stockCode] = stockName;
+            tpexCount++;
+          }
+        });
+      }
+      if (tpexCount > 0) sources.push('TPEx_Info(' + tpexCount + ')');
+      else warnings.push('TPEx_Info 回傳 0 筆');
+    } else {
+      hadSourceError = true;
+      warnings.push('TPEx_Info HTTP ' + code);
+    }
+  } catch (err) {
+    hadSourceError = true;
+    warnings.push('TPEx_Info 錯誤: ' + String(err && err.message ? err.message : err));
+  }
+
+  // 2b. 上櫃 ETF 與剩餘上櫃股（tpex_mainboard_daily_close_quotes）
+  let tpexEtfCount = 0;
+  try {
+    const res = UrlFetchApp.fetch('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes', fetchOpts);
+    const code = res.getResponseCode();
+    if (code === 200) {
+      const arr = JSON.parse(res.getContentText('UTF-8'));
+      if (Array.isArray(arr)) {
+        arr.forEach((item) => {
+          const stockCode = String(item.SecuritiesCompanyCode || '').trim().toUpperCase();
+          const stockName = String(item.CompanyName || '').trim();
+          if (isValidTwStockCode_(stockCode) && stockName && !map[stockCode]) {
+            map[stockCode] = stockName;
+            tpexEtfCount++;
+          }
+        });
+      }
+      if (tpexEtfCount > 0) sources.push('TPEx_Quotes(' + tpexEtfCount + ')');
+    } else {
+      hadSourceError = true;
+      warnings.push('TPEx_Quotes HTTP ' + code);
+    }
+  } catch (err) {
+    hadSourceError = true;
+    warnings.push('TPEx_Quotes 錯誤: ' + String(err && err.message ? err.message : err));
+  }
+
+  // 3. 備援來源（FinMind 免費開放資料集）：若任一來源失敗或總筆數少於 500 筆則自動補抓
+  if (hadSourceError || Object.keys(map).length < 500) {
+    let fmCount = 0;
+    try {
+      const res = UrlFetchApp.fetch('https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockInfo', fetchOpts);
+      const code = res.getResponseCode();
+      if (code === 200) {
+        const json = JSON.parse(res.getContentText('UTF-8'));
+        if (json && Array.isArray(json.data)) {
+          json.data.forEach((item) => {
+            const stockCode = String(item.stock_id || '').trim().toUpperCase();
+            const stockName = String(item.stock_name || '').trim();
+            if (isValidTwStockCode_(stockCode) && stockName && !map[stockCode]) {
+              map[stockCode] = stockName;
+              fmCount++;
+            }
+          });
+        }
+        if (fmCount > 0) sources.push('FinMind(' + fmCount + ')');
+      } else {
+        warnings.push('FinMind HTTP ' + code);
+      }
+    } catch (err) {
+      warnings.push('FinMind 錯誤: ' + String(err && err.message ? err.message : err));
+    }
+  }
 
   const count = Object.keys(map).length;
   const updatedAt = new Date().toISOString();
 
-  if (count > 0) {
+  // 防 CacheService 100KB 崩潰：獨立 try/catch，快取失敗不影響 JSON 回傳
+  if (count > 0 && cache) {
     try {
       const serialized = JSON.stringify(map);
       const chunks = Math.ceil(serialized.length / STOCK_MAP_CHUNK_SIZE);
@@ -420,9 +541,13 @@ function getTwStockMap_(forceRefresh) {
       for (let i = 0; i < chunks; i++) {
         putObj[STOCK_MAP_CACHE_PREFIX + i] = serialized.slice(i * STOCK_MAP_CHUNK_SIZE, (i + 1) * STOCK_MAP_CHUNK_SIZE);
       }
-      putObj[STOCK_MAP_CACHE_PREFIX + 'meta'] = JSON.stringify({ chunks, count, updatedAt });
+      putObj[STOCK_MAP_CACHE_PREFIX + 'meta'] = JSON.stringify({ chunks, count, updatedAt, sources });
       cache.putAll(putObj, STOCK_MAP_CACHE_TTL);
-    } catch (_) {}
+    } catch (_) {
+      try {
+        warnings.push('CacheService 寫入略過');
+      } catch (__) {}
+    }
   }
 
   return {
@@ -430,8 +555,10 @@ function getTwStockMap_(forceRefresh) {
     cached: false,
     updatedAt,
     count,
+    sources,
+    warnings,
     map,
-    error: count > 0 ? undefined : '無法從證交所／櫃買中心取得台股代號表，請稍後再試。',
+    error: count > 0 ? undefined : '所有台股資料來源皆失敗：' + warnings.join('；'),
   };
 }
 

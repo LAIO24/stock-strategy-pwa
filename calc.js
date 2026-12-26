@@ -519,6 +519,14 @@
   }
 
   /**
+   * 判斷是否為有效台股代號（僅保留 4 碼一般股與 00 開頭 4～6 碼 ETF，過濾權證／ETN／可轉債等）
+   */
+  function isValidTwStockCode(code) {
+    const c = String(code === null || code === undefined ? '' : code).trim().toUpperCase();
+    return /^[1-9]\d{3}$/.test(c) || /^00\d{2,4}[A-Z]?$/.test(c);
+  }
+
+  /**
    * 台股代號／名稱雙向自動解析為「代號 名稱」標準格式
    * @param {string} rawInput
    * @param {Record<string, string>} stockMap
@@ -582,6 +590,7 @@
     computeMultiYearPeMetrics,
     computeRankScore,
     normalizeStockToken,
+    isValidTwStockCode,
     resolveStockInput,
     shiftIsoDate,
     getAllKnownRankingStocks,

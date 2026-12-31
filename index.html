@@ -17,7 +17,7 @@
 <body>
   <header class="app-header">
     <div class="header-left">
-      <button type="button" id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="開啟標的清單" title="標的清單">
+      <button type="button" id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="開啟標的清單" title="標的清單" hidden>
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
       <div class="brand">
@@ -34,7 +34,7 @@
         <span>☁️</span>
         <span id="cloud-status-text" class="hide-sm">雲端同步</span>
       </button>
-      <button type="button" id="btn-quick-calc" class="btn btn-ghost" title="快速試算">
+      <button type="button" id="btn-quick-calc" class="btn btn-ghost" title="快速試算" hidden>
         <span>⚡</span>
         <span class="hide-xs">快速試算</span>
       </button>
@@ -52,7 +52,11 @@
 
   <!-- 主功能三分頁導覽（電腦置頂 / 手機置底） -->
   <nav id="primary-nav" class="primary-nav" role="tablist" aria-label="主功能分頁">
-    <button type="button" class="primary-nav-btn active" data-app-tab="strategy" role="tab" aria-selected="true">
+    <button type="button" class="primary-nav-btn active" data-app-tab="ranking" role="tab" aria-selected="true">
+      <span class="nav-ico" aria-hidden="true">🏆</span>
+      <span class="nav-label">每日排名積分</span>
+    </button>
+    <button type="button" class="primary-nav-btn" data-app-tab="strategy" role="tab" aria-selected="false">
       <span class="nav-ico" aria-hidden="true">📊</span>
       <span class="nav-label">持股策略</span>
     </button>
@@ -60,13 +64,9 @@
       <span class="nav-ico" aria-hidden="true">📈</span>
       <span class="nav-label">預估本益比</span>
     </button>
-    <button type="button" class="primary-nav-btn" data-app-tab="ranking" role="tab" aria-selected="false">
-      <span class="nav-ico" aria-hidden="true">🏆</span>
-      <span class="nav-label">每日排名積分</span>
-    </button>
   </nav>
 
-  <div id="app-shell" class="app-shell" data-app-tab="strategy">
+  <div id="app-shell" class="app-shell" data-app-tab="ranking">
     <!-- 左側標的清單 -->
     <aside id="sidebar" class="sidebar" aria-label="持股標的清單">
       <div class="portfolio-summary">
@@ -97,7 +97,7 @@
       </div>
 
       <!-- 標的詳情檢視 -->
-      <section id="view-detail" class="view">
+      <section id="view-detail" class="view" hidden>
         <div id="empty-state" class="card empty-state" hidden>
           <h2>尚無追蹤標的</h2>
           <p>點擊左側「+ 新增標的」開始追蹤庫存與加減碼價位，或使用右上角「快速試算」。</p>
@@ -612,7 +612,7 @@
       </section>
 
       <!-- 新分頁 2：每日股票排名與區間積分榜 -->
-      <section id="view-ranking" class="view" hidden>
+      <section id="view-ranking" class="view">
         <datalist id="ranking-stock-datalist"></datalist>
 
         <!-- 1. 每日排名登錄區 -->

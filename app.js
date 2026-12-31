@@ -269,7 +269,7 @@
   }
 
   let state = loadState();
-  let activeAppTab = 'strategy'; // 'strategy' | 'pe' | 'ranking'
+  let activeAppTab = 'ranking'; // 'ranking' | 'strategy' | 'pe'
   let currentView = 'detail'; // 'detail' | 'calc' (inside strategy tab)
   let searchQuery = '';
   let mobileSectionTab = 'grids'; // 'grids' | 'holdings'

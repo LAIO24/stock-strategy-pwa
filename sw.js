@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stock-strategy-tracker-v7';
+const CACHE_NAME = 'stock-strategy-tracker-v8';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
